@@ -43,6 +43,11 @@ import {
   parseJsonPreservingSnowflakeIds,
 } from "./xUserId.js";
 import {
+  enrollRestoredAccountOnSelfStance,
+  loadModerationRestoredIds,
+  publicHistoryRowSql,
+} from "./galaxyMembership.js";
+import {
   filterOutRemovedCommunityUsers,
   normalizeRemovedHandle,
   normalizeRemovedXUserId,
@@ -313,7 +318,9 @@ export async function loadMergedCommunityUsersWithStance(
 
   // Only BIP110 unions the curated seed; every other galaxy/topic starts empty.
   if (proposalId !== BIP110_COMPAT_PROPOSAL_ID) {
-    return filterOutRemovedCommunityUsers(withExplanations, removed);
+    // Per-galaxy moderation restorations exempt only these database rows here.
+    const restored = await loadModerationRestoredIds(pool, proposalId);
+    return filterOutRemovedCommunityUsers(withExplanations, removed, restored);
   }
 
   const loadSeeded = deps.loadSeededAccounts ?? (() => loadSeededAccountsForCommunity());
@@ -397,6 +404,7 @@ export async function queryRecentStanceHistoryPage(
         ) AS rn
       FROM user_proposal_stance_history sh
       WHERE sh.proposal_id = $1
+        AND ${publicHistoryRowSql("sh")}
     )
     SELECT
       l.id,
@@ -491,6 +499,9 @@ export async function upsertOngoingStance(
       `,
       [xUserId, args.proposalId, previous, args.stance, args.changedBy ?? "user"]
     );
+  }
+  if ((args.changedBy ?? "user") === "user") {
+    await enrollRestoredAccountOnSelfStance(client, xUserId, args.proposalId);
   }
 }
 
@@ -613,6 +624,7 @@ export function createPrivacyPublicSurfacesRouter(deps: PrivacyPublicSurfacesDep
           FROM user_proposal_stance_history sh
           WHERE sh.changed_by = 'user'
             AND sh.proposal_id = $1
+            AND ${publicHistoryRowSql("sh")}
           ORDER BY sh.x_user_id ASC, sh.changed_at ASC
         )
         SELECT
@@ -735,6 +747,7 @@ export function createPrivacyPublicSurfacesRouter(deps: PrivacyPublicSurfacesDep
       const params: string[] = [];
       params.push(proposalId);
       where.push(`sh.proposal_id = $${params.length}`);
+      where.push(publicHistoryRowSql("sh"));
       if (xUserId) {
         params.push(xUserId);
         where.push(`sh.x_user_id = $${params.length}`);

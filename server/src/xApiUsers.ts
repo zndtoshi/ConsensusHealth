@@ -4,6 +4,8 @@
  * an explicit X_BEARER_TOKEN).
  */
 
+import { BodyTooLargeError, DeadlineExceededError, fetchBodyWithDeadline } from "./fetchWithDeadline.js";
+
 export type XApiUserProfile = {
   id: string;
   username: string;
@@ -12,6 +14,8 @@ export type XApiUserProfile = {
 };
 
 export const X_API_REQUEST_TIMEOUT_MS = 8_000;
+/** Cap for X API JSON bodies read by xGet. */
+export const X_API_MAX_BODY_BYTES = 1_000_000;
 
 export type XApiErrorKind =
   | "missing_credentials"
@@ -183,18 +187,31 @@ async function xGet(
   fetchImpl: typeof fetch = fetch,
   timeoutMs: number = X_API_REQUEST_TIMEOUT_MS
 ): Promise<{ data?: unknown; errors?: unknown; status: number }> {
-  const res = await fetchWithTimeout(
-    fetchImpl,
-    url,
-    {
-      headers: {
-        Authorization: `Bearer ${bearer}`,
-        accept: "application/json",
+  // One deadline covers connect, headers AND body (a header-only timeout would
+  // not bound a hanging body); the body is capped; redirects are not followed.
+  let res: Awaited<ReturnType<typeof fetchBodyWithDeadline>>;
+  try {
+    res = await fetchBodyWithDeadline(
+      fetchImpl,
+      url,
+      {
+        headers: {
+          Authorization: `Bearer ${bearer}`,
+          accept: "application/json",
+        },
       },
-    },
-    timeoutMs
-  );
-  const text = await res.text();
+      { timeoutMs, maxBytes: X_API_MAX_BODY_BYTES }
+    );
+  } catch (err) {
+    if (err instanceof DeadlineExceededError) throw new XApiTimeoutError();
+    if (err instanceof BodyTooLargeError) {
+      const tooLarge = new Error("X API response too large") as Error & { status?: number };
+      tooLarge.status = 502;
+      throw tooLarge;
+    }
+    throw err;
+  }
+  const text = Buffer.from(res.bytes).toString("utf8");
   // Preserve long digit id fields if the API ever emits them as JSON numbers.
   const quoted = text.replace(
     /("(?:id|author_id|x_user_id|xUserId|userId|user_id)"\s*:\s*)(-?\d{15,})(\s*[,}\]])/g,

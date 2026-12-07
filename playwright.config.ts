@@ -1,3 +1,5 @@
+import os from "node:os";
+import path from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 
 /**
@@ -46,6 +48,9 @@ const realBackendEnv: Record<string, string> = {
   PORT: E2E_PORT,
   // Strict test mode — mock/serve flags only resolve when NODE_ENV=test + E2E allow.
   NODE_ENV: "test",
+  // Admin-captured avatars go to a temp dir, never into the repo's public/avatars
+  // (seed avatars are still served from the built frontend).
+  AVATAR_STORAGE_DIR: path.join(os.tmpdir(), "consensushealth-e2e-avatars"),
   // Dummy OAuth credentials — required by startXAuth even when X_OAUTH_MOCK=1.
   X_CLIENT_ID: process.env.X_CLIENT_ID?.trim() || "e2e_mock_x_client_id",
   X_CLIENT_SECRET: process.env.X_CLIENT_SECRET?.trim() || "e2e_mock_x_client_secret",

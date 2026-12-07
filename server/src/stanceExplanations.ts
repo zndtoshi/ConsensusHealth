@@ -281,6 +281,194 @@ export type VerifyAndUpsertResult =
       message?: string;
     };
 
+/** A post verified against an expected account (no database involved). */
+export type VerifiedExplanationPost = {
+  tweetId: string;
+  canonicalUrl: string;
+  tweetText: string;
+  authorHandle: string;
+  /** Verified X API author_id only; null for handle-only (oEmbed) proof. */
+  authorXUserId: string | null;
+  verificationMethod: VerificationMethod;
+};
+
+export type VerifyPostResult =
+  | { ok: true; post: VerifiedExplanationPost }
+  | { ok: false; status: number; error: string; message?: string };
+
+/**
+ * Verify that `tweetUrl` is a public post by the account `handle` (and, when an
+ * explicit X bearer is configured, by the numeric `xUserId`). No database access.
+ * The URL username must equal `handle`; the FETCHED post id and author handle
+ * must match too — the URL text alone is never sufficient.
+ */
+export async function verifyStanceExplanationPost(args: {
+  xUserId: string;
+  handle: string;
+  proposalId: string;
+  tweetUrl: unknown;
+  fetchImpl?: typeof fetch;
+  messages?: Partial<Record<keyof typeof STANCE_EXPLANATION_USER_MESSAGES, string>>;
+}): Promise<VerifyPostResult> {
+  const msg = { ...STANCE_EXPLANATION_USER_MESSAGES, ...(args.messages ?? {}) };
+  const parsed = parseStanceExplanationUrl(args.tweetUrl, args.handle);
+  if (!parsed.ok) {
+    logVerifyIssue({
+      reason: "invalid_tweet_url",
+      proposalId: args.proposalId,
+      xUserId: args.xUserId,
+    });
+    return { ok: false, status: 400, error: "invalid_tweet_url", message: msg.invalid_tweet_url };
+  }
+
+  const expectedHandle = String(args.handle)
+    .trim()
+    .toLowerCase()
+    .replace(/^@+/, "");
+  // Always use the expected handle in the canonical URL we store and send to
+  // oEmbed — never trust a mismatched path username beyond the parser gate.
+  const canonicalUrl = `https://x.com/${expectedHandle}/status/${parsed.value.tweetId}`;
+
+  const oembed = await verifyPublicPostViaOEmbed({
+    canonicalPostUrl: canonicalUrl,
+    expectedTweetId: parsed.value.tweetId,
+    expectedHandle,
+    fetchImpl: args.fetchImpl,
+  });
+
+  if (!oembed.ok) {
+    logVerifyIssue({
+      reason: oembed.reason,
+      proposalId: args.proposalId,
+      xUserId: args.xUserId,
+      tweetId: parsed.value.tweetId,
+    });
+    if (oembed.reason === "oembed_author_mismatch") {
+      return { ok: false, status: 403, error: "tweet_author_mismatch", message: msg.tweet_author_mismatch };
+    }
+    if (oembed.reason === "tweet_unavailable") {
+      return { ok: false, status: 404, error: "tweet_unavailable", message: msg.tweet_unavailable };
+    }
+    if (oembed.reason === "timeout" || oembed.reason === "oembed_unavailable") {
+      return { ok: false, status: 503, error: "verification_unavailable", message: msg.verification_unavailable };
+    }
+    return { ok: false, status: 502, error: "verification_failed", message: msg.verification_failed };
+  }
+
+  let tweetText = oembed.tweetText;
+  // author_x_user_id means verified API author_id only — never the session id for oEmbed-only.
+  let authorXUserId: string | null = null;
+  let verificationMethod: VerificationMethod = "x_oembed_author_handle";
+  let tweetId = oembed.tweetId;
+
+  // Optional stronger stable-ID cross-check when an explicit bearer token is configured.
+  // Missing/invalid bearer must never block a successful oEmbed verification.
+  const bearer = configuredBearerToken();
+  if (bearer && /^\d+$/.test(String(args.xUserId).trim())) {
+    try {
+      const apiTweet = await fetchXTweetById(bearer, parsed.value.tweetId, {
+        fetchImpl: args.fetchImpl,
+      });
+      if (!apiTweet) {
+        logVerifyIssue({
+          reason: "author_id_crosscheck_failed",
+          proposalId: args.proposalId,
+          xUserId: args.xUserId,
+          tweetId: parsed.value.tweetId,
+        });
+      } else if (apiTweet.authorId !== String(args.xUserId).trim()) {
+        logVerifyIssue({
+          reason: "tweet_author_mismatch",
+          proposalId: args.proposalId,
+          xUserId: args.xUserId,
+          tweetId: apiTweet.id,
+        });
+        return { ok: false, status: 403, error: "tweet_author_mismatch", message: msg.tweet_author_mismatch };
+      } else {
+        tweetText = apiTweet.text || tweetText;
+        authorXUserId = apiTweet.authorId;
+        tweetId = apiTweet.id;
+        verificationMethod = "x_api_author_id";
+        logVerifyIssue({
+          reason: "author_id_crosscheck_ok",
+          proposalId: args.proposalId,
+          xUserId: args.xUserId,
+          tweetId: apiTweet.id,
+        });
+      }
+    } catch {
+      // Timeout / provider failure on optional API: keep handle-verified oEmbed result.
+      logVerifyIssue({
+        reason: "author_id_crosscheck_failed",
+        proposalId: args.proposalId,
+        xUserId: args.xUserId,
+        tweetId: parsed.value.tweetId,
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    post: {
+      tweetId,
+      canonicalUrl: `https://x.com/${oembed.authorHandle}/status/${tweetId}`,
+      tweetText,
+      authorHandle: oembed.authorHandle,
+      authorXUserId,
+      verificationMethod,
+    },
+  };
+}
+
+type Queryable = Pick<Pool, "query"> | Pick<PoolClient, "query">;
+
+/** Store a verified post as the explanation for (user, proposal, stance). Works on a Pool or a tx client. */
+export async function upsertVerifiedStanceExplanation(
+  db: Queryable,
+  args: { xUserId: string; proposalId: string; stance: StanceValue; post: VerifiedExplanationPost }
+): Promise<StanceExplanationPublicDto | null> {
+  const { rows } = await db.query(
+    `
+    INSERT INTO user_proposal_stance_explanations (
+      x_user_id, proposal_id, tweet_id, canonical_url, tweet_text,
+      author_x_user_id, author_handle, stance_at_verification, verification_method,
+      verified_at, unavailable_at, created_at, updated_at
+    ) VALUES (
+      $1, $2, $3, $4, $5,
+      $6, $7, $8, $9,
+      now(), NULL, now(), now()
+    )
+    ON CONFLICT (x_user_id, proposal_id) DO UPDATE SET
+      tweet_id = EXCLUDED.tweet_id,
+      canonical_url = EXCLUDED.canonical_url,
+      tweet_text = EXCLUDED.tweet_text,
+      author_x_user_id = EXCLUDED.author_x_user_id,
+      author_handle = EXCLUDED.author_handle,
+      stance_at_verification = EXCLUDED.stance_at_verification,
+      verification_method = EXCLUDED.verification_method,
+      verified_at = now(),
+      unavailable_at = NULL,
+      updated_at = now()
+    RETURNING
+      proposal_id, tweet_id, canonical_url, tweet_text,
+      author_handle, stance_at_verification, verification_method,
+      verified_at, unavailable_at
+    `,
+    [
+      args.xUserId,
+      args.proposalId,
+      args.post.tweetId,
+      args.post.canonicalUrl,
+      args.post.tweetText,
+      args.post.authorXUserId,
+      args.post.authorHandle,
+      args.stance,
+      args.post.verificationMethod,
+    ]
+  );
+  return mapPublicRow((rows[0] || null) as Record<string, unknown>);
+}
+
 export async function verifyAndUpsertStanceExplanation(
   pool: Pool,
   args: {
@@ -320,160 +508,15 @@ export async function verifyAndUpsertStanceExplanation(
     };
   }
 
-  const sessionHandle = String(args.handle)
-    .trim()
-    .toLowerCase()
-    .replace(/^@+/, "");
-  // Always use the authenticated session handle in the canonical URL we store and
-  // send to oEmbed — never trust a mismatched path username beyond the parser gate.
-  const canonicalUrl = `https://x.com/${sessionHandle}/status/${parsed.value.tweetId}`;
+  const verified = await verifyStanceExplanationPost(args);
+  if (!verified.ok) return verified;
 
-  const oembed = await verifyPublicPostViaOEmbed({
-    canonicalPostUrl: canonicalUrl,
-    expectedTweetId: parsed.value.tweetId,
-    expectedHandle: sessionHandle,
-    fetchImpl: args.fetchImpl,
+  const dto = await upsertVerifiedStanceExplanation(pool, {
+    xUserId: args.xUserId,
+    proposalId: args.proposalId,
+    stance,
+    post: verified.post,
   });
-
-  if (!oembed.ok) {
-    logVerifyIssue({
-      reason: oembed.reason,
-      proposalId: args.proposalId,
-      xUserId: args.xUserId,
-      tweetId: parsed.value.tweetId,
-    });
-    if (oembed.reason === "oembed_author_mismatch") {
-      return {
-        ok: false,
-        status: 403,
-        error: "tweet_author_mismatch",
-        message: STANCE_EXPLANATION_USER_MESSAGES.tweet_author_mismatch,
-      };
-    }
-    if (oembed.reason === "tweet_unavailable") {
-      return {
-        ok: false,
-        status: 404,
-        error: "tweet_unavailable",
-        message: STANCE_EXPLANATION_USER_MESSAGES.tweet_unavailable,
-      };
-    }
-    if (oembed.reason === "timeout" || oembed.reason === "oembed_unavailable") {
-      return {
-        ok: false,
-        status: 503,
-        error: "verification_unavailable",
-        message: STANCE_EXPLANATION_USER_MESSAGES.verification_unavailable,
-      };
-    }
-    return {
-      ok: false,
-      status: 502,
-      error: "verification_failed",
-      message: STANCE_EXPLANATION_USER_MESSAGES.verification_failed,
-    };
-  }
-
-  let tweetText = oembed.tweetText;
-  // author_x_user_id means verified API author_id only — never the session id for oEmbed-only.
-  let authorXUserId: string | null = null;
-  let verificationMethod: VerificationMethod = "x_oembed_author_handle";
-  let tweetId = oembed.tweetId;
-
-  // Optional stronger stable-ID cross-check when an explicit bearer token is configured.
-  // Missing/invalid bearer must never block a successful oEmbed verification.
-  const bearer = configuredBearerToken();
-  if (bearer) {
-    try {
-      const apiTweet = await fetchXTweetById(bearer, parsed.value.tweetId, {
-        fetchImpl: args.fetchImpl,
-      });
-      if (!apiTweet) {
-        logVerifyIssue({
-          reason: "author_id_crosscheck_failed",
-          proposalId: args.proposalId,
-          xUserId: args.xUserId,
-          tweetId: parsed.value.tweetId,
-        });
-      } else if (apiTweet.authorId !== String(args.xUserId).trim()) {
-        logVerifyIssue({
-          reason: "tweet_author_mismatch",
-          proposalId: args.proposalId,
-          xUserId: args.xUserId,
-          tweetId: apiTweet.id,
-        });
-        return {
-          ok: false,
-          status: 403,
-          error: "tweet_author_mismatch",
-          message: STANCE_EXPLANATION_USER_MESSAGES.tweet_author_mismatch,
-        };
-      } else {
-        tweetText = apiTweet.text || tweetText;
-        authorXUserId = apiTweet.authorId;
-        tweetId = apiTweet.id;
-        verificationMethod = "x_api_author_id";
-        logVerifyIssue({
-          reason: "author_id_crosscheck_ok",
-          proposalId: args.proposalId,
-          xUserId: args.xUserId,
-          tweetId: apiTweet.id,
-        });
-      }
-    } catch {
-      // Timeout / provider failure on optional API: keep handle-verified oEmbed result.
-      logVerifyIssue({
-        reason: "author_id_crosscheck_failed",
-        proposalId: args.proposalId,
-        xUserId: args.xUserId,
-        tweetId: parsed.value.tweetId,
-      });
-    }
-  }
-
-  const storeUrl = `https://x.com/${oembed.authorHandle}/status/${tweetId}`;
-
-  const { rows } = await pool.query(
-    `
-    INSERT INTO user_proposal_stance_explanations (
-      x_user_id, proposal_id, tweet_id, canonical_url, tweet_text,
-      author_x_user_id, author_handle, stance_at_verification, verification_method,
-      verified_at, unavailable_at, created_at, updated_at
-    ) VALUES (
-      $1, $2, $3, $4, $5,
-      $6, $7, $8, $9,
-      now(), NULL, now(), now()
-    )
-    ON CONFLICT (x_user_id, proposal_id) DO UPDATE SET
-      tweet_id = EXCLUDED.tweet_id,
-      canonical_url = EXCLUDED.canonical_url,
-      tweet_text = EXCLUDED.tweet_text,
-      author_x_user_id = EXCLUDED.author_x_user_id,
-      author_handle = EXCLUDED.author_handle,
-      stance_at_verification = EXCLUDED.stance_at_verification,
-      verification_method = EXCLUDED.verification_method,
-      verified_at = now(),
-      unavailable_at = NULL,
-      updated_at = now()
-    RETURNING
-      proposal_id, tweet_id, canonical_url, tweet_text,
-      author_handle, stance_at_verification, verification_method,
-      verified_at, unavailable_at
-    `,
-    [
-      args.xUserId,
-      args.proposalId,
-      tweetId,
-      storeUrl,
-      tweetText,
-      authorXUserId,
-      oembed.authorHandle,
-      stance,
-      verificationMethod,
-    ]
-  );
-
-  const dto = mapPublicRow(rows[0] as Record<string, unknown>);
   if (!dto) {
     return {
       ok: false,

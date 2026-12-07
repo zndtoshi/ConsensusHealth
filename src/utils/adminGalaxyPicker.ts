@@ -81,11 +81,80 @@ export function adminStanceErrorMessage(status: number, code: unknown): string {
   const c = String(code ?? "");
   if (c === "proposal_stances_frozen") return "This question is a final locked snapshot; positions can no longer be changed.";
   if (c === "identity_privacy_deleted") return "This account was deleted for privacy and cannot be re-added.";
-  if (c === "identity_removed") return "This account was removed from the website and cannot be re-added here.";
+  if (c === "identity_removed") return "This account was removed from the website. Confirm the restore option to add it to this question.";
+  if (c === "not_in_galaxy") return "This account has no position on this question. Use Add user.";
+  if (c === "target_mismatch") return "The selected account changed. Reopen it and try again.";
+  if (c === "identity_conflict") return "Another account on the site already uses this handle. Nothing was saved.";
+  if (c === "legacy_identity_exists")
+    return "An older manual entry already uses this handle. It can still be edited from the member list.";
+  if (c === "identity_changed") return "The X account behind this handle changed. Look it up again.";
+  if (c === "preview_required") return "Look the account up before adding it.";
+  if (c === "use_own_position") return "Use “Choose your position” for your own account.";
+  if (c === "busy_retry") return "This account is being changed by another request. Please try again.";
+  if (c === "x_account_not_found") return "No X account exists with this handle.";
+  if (c === "x_account_unavailable") return "This X account is suspended or otherwise unavailable.";
+  if (c === "verification_rate_limited") return "X lookup is rate-limited right now. Nothing was saved; please wait and try again.";
+  if (c === "verification_unavailable" || c === "verification_failed")
+    return "X verification is temporarily unavailable. Nothing was saved; please try again.";
+  if (c === "verification_not_configured") return "Adding new X accounts is not configured on this server.";
+  if (c === "tweet_author_mismatch") return "This post was not published by this account.";
+  if (c === "tweet_unavailable") return "This X post could not be found or is not publicly accessible.";
+  if (c === "invalid_tweet_url") return "Enter a direct link to a post by this account.";
+  if (c === "invalid_handle") return "Enter a valid X handle: 1–15 letters, numbers or _.";
   if (c === "invalid_stance") return "Choose a position first.";
   if (c === "target_required" || c === "target_handle_required") return "Enter a valid X handle.";
   if (status === 401 || status === 403 || c === "forbidden" || c === "forbidden_proposal")
     return "You are not allowed to set positions here.";
   if (status === 429) return "Too many changes in a short time. Wait a moment and try again.";
   return `Could not save (${c || status}). Try again.`;
+}
+
+/** Errors where retrying the same request later can succeed. */
+export function isRetryableAdminError(code: unknown): boolean {
+  return [
+    "busy_retry",
+    "verification_rate_limited",
+    "verification_unavailable",
+    "verification_failed",
+  ].includes(String(code ?? ""));
+}
+
+/** Prefer the server's explanatory message; fall back to local wording. */
+export function adminErrorText(status: number, data: { error?: unknown; message?: unknown } | null | undefined): string {
+  const message = String(data?.message ?? "").trim();
+  return message || adminStanceErrorMessage(status, data?.error);
+}
+
+/** Body for a verified Add (the optional post link is sent only when non-blank). */
+export function buildAdminAddBody(input: {
+  handle: string;
+  expectedXUserId: string;
+  stance: string;
+  proposal: string;
+  tweetUrl?: string | null;
+  restoreRemoved?: boolean;
+}): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    mode: "add",
+    handle: input.handle,
+    expected_x_user_id: input.expectedXUserId,
+    stance: input.stance,
+    proposal: input.proposal,
+  };
+  const url = String(input.tweetUrl ?? "").trim();
+  if (url) body.tweet_url = url;
+  if (input.restoreRemoved === true) body.restore_removed = true;
+  return body;
+}
+
+/** Human reason for a failed avatar capture (the add itself succeeded). */
+export function avatarFailureText(reason: unknown): string {
+  const r = String(reason ?? "");
+  if (r === "no_profile_image") return "the account has no profile picture";
+  if (r === "timeout") return "the download timed out";
+  if (r === "too_large") return "the image is too large";
+  if (r === "unsupported_type") return "the image type is not supported";
+  if (r === "redirect_rejected") return "the image host redirected";
+  if (r === "write_failed") return "it could not be stored";
+  return "the download failed";
 }

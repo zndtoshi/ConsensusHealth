@@ -28,9 +28,11 @@ import {
 } from "./utils/explanationBadge";
 import { explanationForDisplay, HAS_EXPLANATION_LABEL } from "./utils/explanationDisplay";
 import {
-  adminStanceErrorMessage,
+  adminErrorText,
+  avatarFailureText,
+  buildAdminAddBody,
   findRosterAccount,
-  knownFollowers,
+  isRetryableAdminError,
   parseXHandleInput,
   searchGalaxyRoster,
 } from "./utils/adminGalaxyPicker";
@@ -282,6 +284,13 @@ function clamp(n, a, b) {
 function formatNum(n) {
   if (!Number.isFinite(n)) return "";
   return n.toLocaleString();
+}
+
+/** Follower count for display: a reported 0 shows as "0", a missing count as "unknown". */
+function followersDisplay(value, known) {
+  if (known === false) return "unknown";
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? formatNum(n) : "unknown";
 }
 function safeLower(s) {
   return (s ?? "").toString().toLowerCase();
@@ -922,6 +931,12 @@ async function loadAccounts(proposalId = DEFAULT_PROPOSAL_ID, signal) {
           });
         }
       }
+      // Keep "unknown" distinct from a reported 0 for display (sizing and the
+      // follower filters keep using the numeric value below, unchanged).
+      rec.followers_known =
+        rec.followers_count != null &&
+        rec.followers_count !== "" &&
+        Number.isFinite(Number(rec.followers_count));
       if (rec.followers_count == null || !Number.isFinite(Number(rec.followers_count))) {
         rec.followers_count = 0;
       } else {
@@ -1337,6 +1352,19 @@ export default function App() {
   const [manualPickerMode, setManualPickerMode] = useState("existing");
   const [manualAddInput, setManualAddInput] = useState("");
   const [manualAddError, setManualAddError] = useState("");
+  /** Verified Add (CH-ADMIN-VERIFIED-X-ADD): lookup in flight, optional post link, restore confirmation. */
+  const [manualAddBusy, setManualAddBusy] = useState(false);
+  const [manualAddTweetUrl, setManualAddTweetUrl] = useState("");
+  const [manualAddRestore, setManualAddRestore] = useState(false);
+  /** Result of "Check post": { status: "checking" | "ok" | "error", text }. */
+  const [manualAddPostCheck, setManualAddPostCheck] = useState(null);
+  /** Added, but the profile picture was not stored: { handle, x_user_id, reason }. */
+  const [manualAddResult, setManualAddResult] = useState(null);
+  const [manualRemoveConfirm, setManualRemoveConfirm] = useState(false);
+  /** One live admin request at a time; a newer one (or closing/switching) makes older responses stale. */
+  const manualReqRef = useRef({ token: 0, controller: null });
+  /** URL the latest "Check post" was started for. */
+  const manualAddCheckedUrlRef = useRef("");
   const [labels, setLabels] = useState(() => ({}));
   const [dropdownHoverHandle, setDropdownHoverHandle] = useState(null);
   const adminOptionsRef = useRef(null);
@@ -2615,6 +2643,36 @@ export default function App() {
     setManualAddError("");
   }
 
+  function beginManualRequest() {
+    const r = manualReqRef.current;
+    r.controller?.abort();
+    r.token += 1;
+    r.controller = new AbortController();
+    return { token: r.token, signal: r.controller.signal };
+  }
+  function isManualRequestCurrent(token) {
+    return manualReqRef.current.token === token;
+  }
+  function cancelManualRequests() {
+    const r = manualReqRef.current;
+    r.controller?.abort();
+    r.controller = null;
+    r.token += 1;
+  }
+  function resetManualAddState() {
+    setManualAddTweetUrl("");
+    setManualAddRestore(false);
+    setManualAddPostCheck(null);
+    setManualAddResult(null);
+    setManualRemoveConfirm(false);
+  }
+  /** Close the editor dialog; any in-flight response becomes stale (never applied). */
+  function closeManualEditor() {
+    cancelManualRequests();
+    resetManualAddState();
+    setManualEditTarget(null);
+  }
+
   // A question switch, overview, sign-out or privilege change discards any open
   // picker/editor state, so it can neither reappear later nor write to another galaxy.
   const manualEditScope = `${activeProposalId}|${showOverview ? 1 : 0}|${isPrivilegedEditor ? 1 : 0}|${normalizeHandle(me?.handle)}`;
@@ -2625,6 +2683,16 @@ export default function App() {
     setManualAddError("");
     if (!manualEditBusy) setManualEditTarget(null);
   }
+
+  // Question switch, overview, sign-out or privilege change: in-flight admin
+  // responses are discarded (a late add/remove can't change the new galaxy).
+  useEffect(() => {
+    cancelManualRequests();
+    setManualAddBusy(false);
+    resetManualAddState();
+    setManualEditTarget(null);
+  }, [manualEditScope]);
+  useEffect(() => () => cancelManualRequests(), []);
 
   const manualUserPickerOpen =
     isPrivilegedEditor && !showOverview && manualUserPickerFor != null && manualUserPickerFor === activeProposalId;
@@ -2654,9 +2722,14 @@ export default function App() {
     closeManualUserPicker();
   }
 
-  /** Add by @handle: reuse this galaxy's identity if present, else the server resolves/creates it. */
-  function continueManualAdd(e) {
+  /**
+   * Add by @handle: look the account up on X (server-side, read-only) and open
+   * the preview/confirm dialog. Every Add is verified, including accounts that
+   * are already on the site or in this galaxy (so an explanation can be added).
+   */
+  async function continueManualAdd(e) {
     e?.preventDefault?.();
+    if (manualAddBusy) return;
     const parsed = parseXHandleInput(manualAddInput);
     if (!parsed.ok) {
       setManualAddError(
@@ -2668,24 +2741,95 @@ export default function App() {
       setManualAddError("Use “Choose your position” for your own account.");
       return;
     }
-    const inGalaxy = findRosterAccount(accounts, parsed.handle);
-    if (inGalaxy) {
-      selectManualUser(inGalaxy, { explicitChoice: true });
-      return;
+    const proposalAtSubmit = activeProposalId;
+    const { token, signal } = beginManualRequest();
+    setManualAddBusy(true);
+    setManualAddError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/x-account/lookup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        signal,
+        body: JSON.stringify({ handle: parsed.handle, proposal: proposalAtSubmit }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!isManualRequestCurrent(token) || activeProposalRef.current?.id !== proposalAtSubmit) return;
+      if (!res.ok) {
+        setManualAddError(adminErrorText(res.status, data));
+        return;
+      }
+      const acc = data?.account || {};
+      const baseNoSlash = getBase().replace(/\/$/, "");
+      const inGalaxy = findRosterAccount(accounts, acc.handle);
+      resetManualAddState();
+      setManualEditTarget({
+        handle: acc.handle,
+        x_user_id: acc.x_user_id,
+        name: acc.name || "",
+        bio: acc.bio || null,
+        accountCreatedAt: acc.account_created_at || null,
+        followers_count: acc.followers_count,
+        followers_known: acc.followers_count != null,
+        currentStance: data?.current_stance_here || "",
+        avatarSrc: inGalaxy
+          ? resolveAvatarUrlForAccount(inGalaxy, baseNoSlash, missingAvatarSrcUrl())
+          : acc.avatar_url
+            ? canonicalAvatarSrc(maybeProxyAvatarUrl(acc.avatar_url))
+            : missingAvatarSrcUrl(),
+        addState: data?.state || "new",
+        previouslyRemovedAt: data?.previously_removed_here?.removed_at || null,
+        moderationRemoved: data?.moderation_removed || null,
+        allowAbsentFromGalaxy: true,
+        isManualAdd: true,
+        proposalId: proposalAtSubmit,
+      });
+      setManualEditChoice(data?.current_stance_here || null);
+      setManualEditError("");
+      closeManualUserPicker();
+    } catch (err) {
+      if (err?.name === "AbortError" || !isManualRequestCurrent(token)) return;
+      setManualAddError("Could not reach the server. Check the connection and try again.");
+    } finally {
+      if (isManualRequestCurrent(token)) setManualAddBusy(false);
     }
-    setManualEditTarget({
-      handle: parsed.handle,
-      x_user_id: null,
-      currentStance: "",
-      followers_count: null,
-      avatarSrc: missingAvatarSrcUrl(),
-      allowAbsentFromGalaxy: true,
-      isManualAdd: true,
-      proposalId: activeProposalId,
-    });
-    setManualEditChoice(null);
-    setManualEditError("");
-    closeManualUserPicker();
+  }
+
+  /** Optional: check the explanation post before confirming (read-only). */
+  async function checkManualAddPost() {
+    const target = manualEditTarget;
+    const url = manualAddTweetUrl.trim();
+    if (!target?.isManualAdd || !url || manualEditBusy) return;
+    manualAddCheckedUrlRef.current = url;
+    const proposalAtSubmit = target.proposalId || activeProposalId;
+    const { token, signal } = beginManualRequest();
+    setManualAddPostCheck({ status: "checking", text: "" });
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/x-account/lookup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        signal,
+        body: JSON.stringify({ handle: target.handle, proposal: proposalAtSubmit, tweet_url: url }),
+      });
+      const data = await res.json().catch(() => null);
+      // Truthful preview: only the result for the URL currently in the field.
+      if (!isManualRequestCurrent(token) || manualAddCheckedUrlRef.current !== url) return;
+      if (!res.ok) {
+        setManualAddPostCheck({ status: "error", text: adminErrorText(res.status, data) });
+        return;
+      }
+      const ex = data?.explanation;
+      if (ex?.ok) setManualEditError("");
+      setManualAddPostCheck(
+        ex?.ok
+          ? { status: "ok", text: String(ex.tweet_text || "") }
+          : { status: "error", text: String(ex?.message || "This post could not be verified.") }
+      );
+    } catch (err) {
+      if (err?.name === "AbortError" || !isManualRequestCurrent(token)) return;
+      setManualAddPostCheck({ status: "error", text: "Could not reach the server. Try again." });
+    }
   }
 
   useEffect(() => {
@@ -2693,10 +2837,12 @@ export default function App() {
     function onKeyDown(e) {
       if (e.key !== "Escape" || manualEditBusy) return;
       setManualUserPickerFor(null);
-      setManualEditTarget(null);
+      closeManualEditor();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
+    // closeManualEditor only uses refs and state setters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [manualUserPickerOpen, manualEditOpen, manualEditBusy]);
 
   function openOwnStanceChoice() {
@@ -2982,72 +3128,99 @@ export default function App() {
     if (changed) scheduleDraw();
   }
 
+  /** Request body: verified Add for the Add flow, member edit otherwise. */
+  function manualSaveBody(target, proposalAtSubmit) {
+    return target.isManualAdd
+      ? buildAdminAddBody({
+          handle: target.handle,
+          expectedXUserId: target.x_user_id,
+          stance: manualEditChoice,
+          proposal: proposalAtSubmit,
+          tweetUrl: manualAddTweetUrl,
+          restoreRemoved: Boolean(target.moderationRemoved) && manualAddRestore,
+        })
+      : {
+          mode: "edit",
+          handle: target.handle,
+          x_user_id: target.x_user_id || null,
+          stance: manualEditChoice,
+          proposal: proposalAtSubmit,
+        };
+  }
+
   async function saveManualStanceEdit() {
     if (!isPrivilegedEditor || !manualEditTarget || manualEditBusy) return;
     if (!manualEditChoice) {
       setManualEditError("Choose a position first.");
       return;
     }
-    const proposalAtSubmit = manualEditTarget.proposalId || activeProposalId;
+    const target = manualEditTarget;
+    const proposalAtSubmit = target.proposalId || activeProposalId;
     if (proposalAtSubmit !== activeProposalId) {
-      setManualEditTarget(null);
+      closeManualEditor();
       return;
     }
+    if (target.isManualAdd && target.moderationRemoved && !manualAddRestore) {
+      setManualEditError("Confirm the restore option to add this removed account to this question.");
+      return;
+    }
+    const { token, signal } = beginManualRequest();
     setManualEditBusy(true);
     setManualEditError("");
     try {
+      const body = manualSaveBody(target, proposalAtSubmit);
       const res = await fetch(`${API_BASE}/api/admin/stance`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({
-          handle: manualEditTarget.handle,
-          x_user_id: manualEditTarget.x_user_id || null,
-          stance: manualEditChoice,
-          proposal: proposalAtSubmit,
-        }),
+        signal,
+        body: JSON.stringify(body),
       });
+      const data = await res.json().catch(() => null);
       if (!res.ok) {
-        let code = "";
-        try {
-          const errData = await res.json();
-          code = errData?.error || "";
-        } catch {
-          // ignore parse errors
-        }
-        throw new Error(adminStanceErrorMessage(res.status, code));
+        if (!isManualRequestCurrent(token)) return;
+        throw Object.assign(new Error(adminErrorText(res.status, data)), { code: data?.error });
       }
-      const data = await res.json();
-      // Saved for proposalAtSubmit. If the visitor switched question meanwhile, do
-      // not apply it to the galaxy now on screen.
-      if (activeProposalRef.current?.id && activeProposalRef.current.id !== proposalAtSubmit) {
-        setManualEditTarget(null);
-        return;
-      }
-      const targetHandleNorm = normalizeHandle(data?.handle || manualEditTarget.handle);
-      // The server stores exactly the requested stance for proposalAtSubmit (and echoes it).
+      // Saved for proposalAtSubmit. A stale response (dialog closed, question or
+      // identity switched) only invalidates cached rosters; it never changes the
+      // galaxy now on screen.
+      if (!isManualRequestCurrent(token) || activeProposalRef.current?.id !== proposalAtSubmit) return;
       const next = normalizedStance(data?.stance || manualEditChoice);
-      setLabels((prev) => ({ ...prev, [targetHandleNorm]: next }));
-      noteLocalRosterWrite();
+      const handleNorm = normalizeHandle(data?.handle || target.handle);
+      const id = String(data?.x_user_id ?? target.x_user_id ?? "").trim();
+      const hasExplanationField = Boolean(data) && Object.prototype.hasOwnProperty.call(data, "stance_explanation");
+      setLabels((prev) => ({ ...prev, [handleNorm]: next }));
+      // Stance-aware: hides only an explanation that no longer matches.
+      suppressNodePublicExplanation(handleNorm, next);
       setAccounts((prev) => {
-        const exists = prev.some((account) => {
-          const accountId = String(account?.x_user_id ?? "").trim();
-          const targetId = String(data?.x_user_id ?? manualEditTarget.x_user_id ?? "").trim();
-          return (targetId && accountId === targetId) || normalizeHandle(account?.handle) === targetHandleNorm;
-        });
-        const updated = applyManualStanceUpdate(prev, targetHandleNorm, next);
-        suppressNodePublicExplanation(targetHandleNorm, next);
-        if (exists) return updated;
-        return [
-          ...updated,
-          {
-            ...data,
-            handle: targetHandleNorm,
-            stance: next,
-            position: next,
-            stance_explanation: null,
-          },
-        ];
+        const match = (a) =>
+          (id && String(a?.x_user_id ?? "").trim() === id) || normalizeHandle(a?.handle) === handleNorm;
+        // Shared rule: a stance-matching explanation stays, a mismatched one is hidden.
+        const updated = applyManualStanceUpdate(prev, handleNorm, next);
+        const profile = {
+          ...data,
+          handle: handleNorm,
+          stance: next,
+          position: next,
+          followers_known: data?.followers_count != null,
+          followers_count: data?.followers_count == null ? 0 : Math.max(0, Number(data.followers_count) || 0),
+          accountCreatedAt: data?.account_created_at ?? data?.accountCreatedAt ?? null,
+        };
+        if (updated.some(match)) {
+          return updated.map((a) =>
+            match(a)
+              ? {
+                  ...a,
+                  ...profile,
+                  avatar_path: profile.avatar_path ?? a.avatar_path,
+                  // Use the server's explanation when it sent one; otherwise keep
+                  // what the shared rule left (never drop a still-valid badge).
+                  stance_explanation: hasExplanationField ? data.stance_explanation : a.stance_explanation,
+                }
+              : a
+          );
+        }
+        return [...updated, { ...profile, stance_explanation: hasExplanationField ? data.stance_explanation : null }];
       });
       if (manualEditTargetIsSelf) {
         setMe((prev) => {
@@ -3071,93 +3244,127 @@ export default function App() {
         });
       }
       await refreshStatsNow();
-      setManualEditTarget(null);
-      if (!import.meta.env.PROD) {
-        console.log("[manual-edit] saved", {
-          target: targetHandleNorm,
-          nextStance: next,
-        });
+      // Re-check after the await: a question switch or a newly opened dialog
+      // while stats were loading must not be closed or changed by this response.
+      if (!isManualRequestCurrent(token) || activeProposalRef.current?.id !== proposalAtSubmit) return;
+      const avatar = data?.admin_result?.avatar;
+      if (target.isManualAdd && avatar?.status === "failed") {
+        // Partial success is shown, not hidden: added, picture not stored.
+        setManualAddResult({ handle: normalizeHandle(data?.handle), x_user_id: data?.x_user_id, reason: avatar.reason });
+        return;
       }
+      closeManualEditor();
     } catch (e) {
+      if (e?.name === "AbortError" || !isManualRequestCurrent(token)) return;
       const msg = String(e?.message || e);
-      setManualEditError(msg);
-      if (!import.meta.env.PROD) {
-        console.warn("[manual-edit] failed", {
-          target: manualEditTarget?.handle || null,
-          stance: manualEditChoice,
-          error: msg,
-        });
-      }
+      setManualEditError(isRetryableAdminError(e?.code) ? `${msg}` : msg);
     } finally {
+      // Any attempted write may have committed on the server (even if this fetch
+      // was aborted or its response lost), so cached rosters are always invalidated.
+      noteLocalRosterWrite();
       setManualEditBusy(false);
     }
   }
 
-  async function removeManualEditUser() {
-    if (!isPrivilegedEditor || !manualEditTarget || manualEditBusy) return;
-    const handle = normalizeHandle(manualEditTarget.handle);
-    if (!handle) return;
-    const confirmed =
-      typeof window === "undefined" ||
-      window.confirm(`Remove @${handle} from the website?\n\nThey will no longer appear on the graph.`);
-    if (!confirmed) return;
+  /** "Retry avatar": profile-only refresh; never touches stances. */
+  async function retryManualAddAvatar() {
+    const result = manualAddResult;
+    if (!result || manualEditBusy) return;
+    const proposalAtSubmit = activeProposalId;
+    const { token, signal } = beginManualRequest();
     setManualEditBusy(true);
     setManualEditError("");
     try {
-      const res = await fetch(`${API_BASE}/api/admin/remove-user`, {
+      const res = await fetch(`${API_BASE}/api/admin/profile-refresh`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({
-          handle: manualEditTarget.handle,
-          x_user_id: manualEditTarget.x_user_id || null,
-        }),
+        signal,
+        body: JSON.stringify({ x_user_id: result.x_user_id }),
       });
+      const data = await res.json().catch(() => null);
+      if (!isManualRequestCurrent(token) || activeProposalRef.current?.id !== proposalAtSubmit) return;
       if (!res.ok) {
-        let msg = `Failed (${res.status})`;
-        try {
-          const errData = await res.json();
-          if (errData?.error) msg = String(errData.error);
-        } catch {
-          // ignore parse errors
-        }
-        throw new Error(msg);
+        setManualEditError(adminErrorText(res.status, data));
+        return;
       }
-      const data = await res.json();
-      const targetHandleNorm = normalizeHandle(data?.handle || manualEditTarget.handle);
-      const targetXUserId = String(data?.x_user_id || manualEditTarget.x_user_id || "").trim();
-      noteLocalRosterWrite();
+      const id = String(data?.x_user_id ?? "");
       setAccounts((prev) =>
-        removeAccountFromList(prev, { handle: targetHandleNorm, x_user_id: targetXUserId })
+        prev.map((a) =>
+          String(a?.x_user_id ?? "") === id
+            ? {
+                ...a,
+                avatar_path: data.avatar_path ?? a.avatar_path,
+                avatar_url: data.avatar_url ?? a.avatar_url,
+                name: data.name ?? a.name,
+                bio: data.bio ?? a.bio,
+                followers_known: data.followers_count != null || a.followers_known,
+                followers_count: data.followers_count ?? a.followers_count,
+              }
+            : a
+        )
       );
-      setLabels((prev) => {
-        if (!targetHandleNorm || !(targetHandleNorm in prev)) return prev;
-        const next = { ...prev };
-        delete next[targetHandleNorm];
-        return next;
-      });
-      if (normalizeHandle(selectedHandle) === targetHandleNorm) setSelectedHandle(null);
-      await refreshStatsNow();
-      setManualEditTarget(null);
-      if (!import.meta.env.PROD) {
-        console.log("[manual-edit] removed", {
-          target: targetHandleNorm,
-          x_user_id: targetXUserId || null,
-        });
+      if (data?.admin_result?.avatar?.status === "stored") {
+        closeManualEditor();
+      } else {
+        setManualAddResult({ ...result, reason: data?.admin_result?.avatar?.reason });
       }
     } catch (e) {
-      const msg = String(e?.message || e);
-      setManualEditError(msg);
-      if (!import.meta.env.PROD) {
-        console.warn("[manual-edit] remove failed", {
-          target: manualEditTarget?.handle || null,
-          error: msg,
-        });
-      }
+      if (e?.name === "AbortError" || !isManualRequestCurrent(token)) return;
+      setManualEditError("Could not reach the server. Try again.");
     } finally {
+      // The profile may have changed on the server even if this was aborted.
+      noteLocalRosterWrite();
       setManualEditBusy(false);
     }
   }
+
+  /** Remove the selected account from THIS question only (account and other galaxies kept). */
+  async function removeManualEditUserFromGalaxy() {
+    if (!isPrivilegedEditor || !manualEditTarget || manualEditBusy) return;
+    const target = manualEditTarget;
+    const handle = normalizeHandle(target.handle);
+    const proposalAtSubmit = target.proposalId || activeProposalId;
+    if (!handle || !target.x_user_id || proposalAtSubmit !== activeProposalId) return;
+    const { token, signal } = beginManualRequest();
+    setManualEditBusy(true);
+    setManualEditError("");
+    try {
+      const res = await fetch(`${API_BASE}/api/admin/galaxy-removal`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        signal,
+        body: JSON.stringify({ handle, x_user_id: target.x_user_id, proposal: proposalAtSubmit }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        if (!isManualRequestCurrent(token)) return;
+        throw new Error(adminErrorText(res.status, data));
+      }
+      if (!isManualRequestCurrent(token) || activeProposalRef.current?.id !== proposalAtSubmit) return;
+      setAccounts((prev) => removeAccountFromList(prev, { handle, x_user_id: String(target.x_user_id) }));
+      setLabels((prev) => {
+        if (!(handle in prev)) return prev;
+        const next = { ...prev };
+        delete next[handle];
+        return next;
+      });
+      if (normalizeHandle(selectedHandle) === handle) setSelectedHandle(null);
+      await refreshStatsNow();
+      if (!isManualRequestCurrent(token) || activeProposalRef.current?.id !== proposalAtSubmit) return;
+      closeManualEditor();
+    } catch (e) {
+      if (e?.name === "AbortError" || !isManualRequestCurrent(token)) return;
+      setManualEditError(String(e?.message || e));
+    } finally {
+      // Possibly removed on the server: cached rosters of this question are
+      // stale even if the response arrived (or was aborted) after a switch.
+      noteLocalRosterWrite();
+      setManualEditBusy(false);
+    }
+  }
+
 
   useEffect(() => {
     if (isPrivilegedEditor) return;
@@ -4366,6 +4573,7 @@ export default function App() {
           x_user_id: String(a.x_user_id ?? a.xUserId ?? "").trim() || null,
           seedStance,
           followers: followerInfo.followers,
+          followersKnown: a.followers_known !== false,
           bio: String(a.bio ?? "").trim() || null,
           accountCreatedAt: a.accountCreatedAt ?? a.account_created_at ?? null,
           stanceExplanation: a.stance_explanation || null,
@@ -5133,7 +5341,7 @@ export default function App() {
     const isSelfHover = safeLower(nextHover.handle) === meHandleLower;
     if (tooltipHandleRef.current) tooltipHandleRef.current.textContent = `@${nextHover.handle}`;
     if (tooltipFollowersRef.current) {
-      tooltipFollowersRef.current.textContent = `followers: ${formatNum(nextHover.followers)}`;
+      tooltipFollowersRef.current.textContent = `followers: ${followersDisplay(nextHover.followers, nextHover.followersKnown)}`;
     }
     const joinDate = formatXJoinDate(nextHover.accountCreatedAt);
     if (tooltipAgeRef.current) {
@@ -7542,6 +7750,7 @@ export default function App() {
           xUserId: n.x_user_id || null,
           stance: getNodeStance(n, labelsRef.current),
           followers: n.followers,
+          followersKnown: n.followersKnown !== false,
           tweetCount: n.tweetCount,
           bio: n.bio,
           accountCreatedAt: n.accountCreatedAt,
@@ -9062,11 +9271,11 @@ export default function App() {
                   </div>
                 ) : null}
                 <p id="manualAddHelp" style={styles.manualAddHelp}>
-                  Adds an admin-entered position for this question only. Existing site accounts keep their profile.
-                  A handle not yet on the site appears with a placeholder avatar until profile data exists.
+                  Looks the account up on X first. Adds an admin-entered position for this question only; existing
+                  site accounts keep their profile.
                 </p>
-                <button type="submit" className="toolbarBtn">
-                  Choose position…
+                <button type="submit" className="toolbarBtn" disabled={manualAddBusy} aria-busy={manualAddBusy}>
+                  {manualAddBusy ? "Looking up on X…" : "Find account"}
                 </button>
               </form>
             )}
@@ -9077,7 +9286,7 @@ export default function App() {
         </div>
       ) : null}
       {manualEditOpen && (
-        <div style={styles.modalBackdrop} onClick={() => (manualEditBusy ? null : setManualEditTarget(null))}>
+        <div style={styles.modalBackdrop} onClick={() => (manualEditBusy ? null : closeManualEditor())}>
           <div
             style={styles.manualEditCard}
             onClick={(e) => e.stopPropagation()}
@@ -9102,8 +9311,9 @@ export default function App() {
                 }}
                 style={styles.manualEditAvatar}
               />
-              <div style={{ minWidth: 0 }}>
-                <div style={styles.manualEditHandle}>@{manualEditTarget.handle}</div>
+              <div style={{ minWidth: 0 }} data-testid="manual-edit-profile">
+                {manualEditTarget.name ? <div style={styles.manualEditHandle}>{manualEditTarget.name}</div> : null}
+                <div style={manualEditTarget.name ? styles.manualEditMeta : styles.manualEditHandle}>@{manualEditTarget.handle}</div>
                 <div style={styles.manualEditMeta}>
                   Current: {manualEditTarget.currentStance
                     ? stanceLabel(activeProposal, manualEditTarget.currentStance) || manualEditTarget.currentStance
@@ -9111,64 +9321,208 @@ export default function App() {
                 </div>
                 <div style={styles.manualEditMeta}>
                   Followers:{" "}
-                  {knownFollowers(manualEditTarget.followers_count) == null
-                    ? "unknown"
-                    : formatNum(knownFollowers(manualEditTarget.followers_count))}
+                  {followersDisplay(
+                    manualEditTarget.followers_count,
+                    manualEditTarget.followers_known ?? manualEditTarget.followers_count != null
+                  )}
                 </div>
+                {manualEditTarget.isManualAdd && manualEditTarget.accountCreatedAt ? (
+                  <div style={styles.manualEditMeta}>
+                    On X since {new Date(manualEditTarget.accountCreatedAt).toLocaleDateString()}
+                  </div>
+                ) : null}
               </div>
             </div>
-            <div style={styles.manualEditChoices}>
-              {(["against", "neutral", "approve"]).map((stanceKey) => (
-                <button
-                  key={stanceKey}
-                  className={`stanceGlow ${
-                    stanceKey === "against" ? "stance-red" : stanceKey === "neutral" ? "stance-gray" : "stance-green"
-                  } ${manualEditChoice === stanceKey ? (stanceKey === "against" ? "aura aura-red" : stanceKey === "neutral" ? "aura aura-gray" : "aura aura-green") : ""}`}
-                  style={{
-                    ...styles.pill,
-                    opacity: manualEditChoice === stanceKey ? 1 : 0.72,
-                    ...(manualEditChoice === stanceKey ? pillActiveStyle(stanceKey === "approve" ? "support" : stanceKey) : null),
-                  }}
-                  onClick={() => setManualEditChoice(stanceKey)}
-                  disabled={manualEditBusy}
-                  aria-pressed={manualEditChoice === stanceKey}
-                >
-                  {stanceLabels(activeProposal)[stanceKey]}
-                </button>
-              ))}
-            </div>
-            {manualEditTarget.isManualAdd ? (
-              <p style={styles.manualAddHelp} data-testid="manual-add-note">
-                Admin-entered position for this question — not a self-reported answer. If @{manualEditTarget.handle}{" "}
-                isn’t on the site yet, they appear with a placeholder avatar until profile data exists.
+            {manualEditTarget.isManualAdd && manualEditTarget.bio ? (
+              <p style={styles.manualAddHelp} data-testid="manual-add-bio">
+                {manualEditTarget.bio}
               </p>
             ) : null}
+            {manualEditTarget.isManualAdd ? (
+              <p style={styles.manualAddHelp} data-testid="manual-add-state" role="status">
+                X account found.{" "}
+                {manualEditTarget.addState === "member_here"
+                  ? "Already in this galaxy — saving updates their position."
+                  : manualEditTarget.addState === "known_elsewhere"
+                    ? "Already on the site in another galaxy; their profile is kept."
+                    : "New on the site."}
+                {manualEditTarget.previouslyRemovedAt
+                  ? ` Removed from this galaxy on ${new Date(manualEditTarget.previouslyRemovedAt).toLocaleDateString()}.`
+                  : ""}
+              </p>
+            ) : null}
+            {manualAddResult ? (
+              <div role="status" data-testid="manual-add-result" style={styles.manualAddHelp}>
+                Added @{manualAddResult.handle}. The profile picture could not be saved ({avatarFailureText(manualAddResult.reason)}).
+              </div>
+            ) : (
+              <>
+                <div style={styles.manualEditChoices} role="group" aria-label="Position">
+                  {(["against", "neutral", "approve"]).map((stanceKey) => (
+                    <button
+                      key={stanceKey}
+                      className={`stanceGlow ${
+                        stanceKey === "against" ? "stance-red" : stanceKey === "neutral" ? "stance-gray" : "stance-green"
+                      } ${manualEditChoice === stanceKey ? (stanceKey === "against" ? "aura aura-red" : stanceKey === "neutral" ? "aura aura-gray" : "aura aura-green") : ""}`}
+                      style={{
+                        ...styles.pill,
+                        opacity: manualEditChoice === stanceKey ? 1 : 0.72,
+                        ...(manualEditChoice === stanceKey ? pillActiveStyle(stanceKey === "approve" ? "support" : stanceKey) : null),
+                      }}
+                      onClick={() => setManualEditChoice(stanceKey)}
+                      disabled={manualEditBusy}
+                      aria-pressed={manualEditChoice === stanceKey}
+                    >
+                      {stanceLabels(activeProposal)[stanceKey]}
+                    </button>
+                  ))}
+                </div>
+                {manualEditTarget.isManualAdd ? (
+                  <div>
+                    <label style={styles.manualAddLabel} htmlFor="manualAddTweetUrl">
+                      Explanation post on X (optional)
+                    </label>
+                    <input
+                      id="manualAddTweetUrl"
+                      className="appInput"
+                      style={{ ...styles.search, width: "100%" }}
+                      type="url"
+                      inputMode="url"
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder={`https://x.com/${manualEditTarget.handle}/status/…`}
+                      value={manualAddTweetUrl}
+                      disabled={manualEditBusy}
+                      aria-describedby="manualAddTweetHelp"
+                      onChange={(e) => {
+                        // A pending "Check post" for the previous URL must never
+                        // report its result under the new one.
+                        cancelManualRequests();
+                        setManualAddTweetUrl(e.target.value);
+                        setManualAddPostCheck(null);
+                        // An error about the previous URL no longer applies.
+                        setManualEditError("");
+                      }}
+                    />
+                    <p id="manualAddTweetHelp" style={styles.manualAddHelp}>
+                      A post by @{manualEditTarget.handle} explaining this position. It is checked on X before saving.
+                    </p>
+                    {manualAddTweetUrl.trim() ? (
+                      <button
+                        type="button"
+                        className="toolbarBtn"
+                        onClick={checkManualAddPost}
+                        disabled={manualEditBusy || manualAddPostCheck?.status === "checking"}
+                      >
+                        {manualAddPostCheck?.status === "checking" ? "Checking post…" : "Check post"}
+                      </button>
+                    ) : null}
+                    {manualAddPostCheck && manualAddPostCheck.status !== "checking" ? (
+                      <div
+                        role={manualAddPostCheck.status === "error" ? "alert" : "status"}
+                        data-testid="manual-add-post-check"
+                        style={manualAddPostCheck.status === "error" ? styles.manualEditErr : styles.manualAddHelp}
+                      >
+                        {manualAddPostCheck.status === "ok" ? `Post found: “${manualAddPostCheck.text}”` : manualAddPostCheck.text}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+                {manualEditTarget.isManualAdd && manualEditTarget.moderationRemoved ? (
+                  manualEditTarget.moderationRemoved.restorable ? (
+                    <label style={styles.manualAddHelp} data-testid="manual-add-restore">
+                      <input
+                        type="checkbox"
+                        checked={manualAddRestore}
+                        disabled={manualEditBusy}
+                        onChange={(e) => setManualAddRestore(e.target.checked)}
+                      />{" "}
+                      This account was removed from the website on{" "}
+                      {new Date(manualEditTarget.moderationRemoved.removed_at).toLocaleDateString()}. Add it back to “
+                      {activeProposal?.title || "this question"}” only. Earlier answers are not brought back.
+                    </label>
+                  ) : (
+                    <div role="alert" style={styles.manualEditErr} data-testid="manual-add-restore-blocked">
+                      A removal record for this handle belongs to a different X account, so it can’t be restored here.
+                    </div>
+                  )
+                ) : null}
+                {manualEditTarget.isManualAdd ? (
+                  <p style={styles.manualAddHelp} data-testid="manual-add-note">
+                    Admin-entered position for this question — not a self-reported answer.
+                  </p>
+                ) : null}
+              </>
+            )}
             {manualEditError ? (
               <div role="alert" style={styles.manualEditErr}>
                 {manualEditError}
               </div>
             ) : null}
-            <div style={styles.manualEditFooter}>
-              <button style={styles.btn} onClick={() => setManualEditTarget(null)} disabled={manualEditBusy}>
-                Cancel
-              </button>
-              <button
-                style={styles.btn}
-                onClick={saveManualStanceEdit}
-                disabled={manualEditBusy || !manualEditChoice}
-                aria-busy={manualEditBusy}
-              >
-                {manualEditBusy ? "Saving..." : manualEditError ? "Try again" : "Save"}
-              </button>
-            </div>
-            {!manualEditTargetIsSelf && !manualEditTarget.isManualAdd ? (
-              <button
-                style={styles.manualEditRemoveBtn}
-                onClick={removeManualEditUser}
-                disabled={manualEditBusy}
-              >
-                Remove from website
-              </button>
+            {manualAddResult ? (
+              <div style={styles.manualEditFooter}>
+                <button style={styles.btn} onClick={closeManualEditor} disabled={manualEditBusy}>
+                  Done
+                </button>
+                <button style={styles.btn} onClick={retryManualAddAvatar} disabled={manualEditBusy} aria-busy={manualEditBusy}>
+                  {manualEditBusy ? "Retrying…" : "Retry avatar"}
+                </button>
+              </div>
+            ) : (
+              <div style={styles.manualEditFooter}>
+                <button style={styles.btn} onClick={closeManualEditor} disabled={manualEditBusy}>
+                  Cancel
+                </button>
+                <button
+                  style={styles.btn}
+                  onClick={saveManualStanceEdit}
+                  disabled={
+                    manualEditBusy ||
+                    !manualEditChoice ||
+                    (manualEditTarget.isManualAdd &&
+                      Boolean(manualEditTarget.moderationRemoved) &&
+                      (!manualEditTarget.moderationRemoved.restorable || !manualAddRestore))
+                  }
+                  aria-busy={manualEditBusy}
+                >
+                  {manualEditBusy
+                    ? manualEditTarget.isManualAdd
+                      ? `Checking @${manualEditTarget.handle} on X…`
+                      : "Saving..."
+                    : manualEditError
+                      ? "Try again"
+                      : manualEditTarget.isManualAdd
+                        ? "Confirm and add"
+                        : "Save"}
+                </button>
+              </div>
+            )}
+            {!manualEditTargetIsSelf && !manualEditTarget.isManualAdd && manualEditTarget.x_user_id ? (
+              manualRemoveConfirm ? (
+                <div role="alertdialog" aria-label="Remove from this galaxy" data-testid="galaxy-removal-confirm" style={styles.manualAddHelp}>
+                  <p style={{ margin: "0 0 8px" }}>
+                    Remove @{manualEditTarget.handle} from “{activeProposal?.title || "this question"}”? Their position and
+                    explanation for this question are removed. Their account, profile and positions in other galaxies are
+                    kept. This is not a ban.
+                  </p>
+                  <div style={styles.manualEditFooter}>
+                    <button style={styles.btn} onClick={() => setManualRemoveConfirm(false)} disabled={manualEditBusy} autoFocus>
+                      Cancel
+                    </button>
+                    <button style={styles.btn} onClick={removeManualEditUserFromGalaxy} disabled={manualEditBusy} aria-busy={manualEditBusy}>
+                      {manualEditBusy ? "Removing…" : "Remove"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  style={styles.manualEditRemoveBtn}
+                  onClick={() => setManualRemoveConfirm(true)}
+                  disabled={manualEditBusy}
+                >
+                  Remove from this galaxy…
+                </button>
+              )
             ) : null}
           </div>
         </div>

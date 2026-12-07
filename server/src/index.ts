@@ -56,10 +56,16 @@ import {
   deleteStanceExplanation,
   loadExplanationsForUser,
   verifyAndUpsertStanceExplanation,
+  verifyStanceExplanationPost,
 } from "./stanceExplanations.js";
 import { createStanceExplanationHandlers } from "./stanceExplanationHandlers.js";
-import { createAdminStanceHandler } from "./adminStanceHandlers.js";
+import { createAdminHandlers } from "./adminStanceHandlers.js";
+import { resolveXAccountForAdmin } from "./adminXAccount.js";
+import { downloadAvatarImage, storeAvatarFile } from "./adminAvatarCapture.js";
+import { fetchWithSignal } from "./fetchWithDeadline.js";
 import { findBlockedAdminTarget } from "./adminTargetGuard.js";
+import { enrollRestoredAccountOnSelfStance, publicHistoryRowSql } from "./galaxyMembership.js";
+import { IdentityBusyError, lockIdentityKeys, lockLateIdentityKeys } from "./identityLock.js";
 import { assertProductionEnv } from "./security/envValidation.js";
 import {
   assertNoTestSwitchesInProduction,
@@ -1578,6 +1584,20 @@ app.get(
       res.status(400).json({ error: "host_not_allowed" });
       return;
     }
+    // Strict test mode only (never production): admin-add provider fixtures
+    // point at /profile_images/e2e/…; serve the fixture image instead of the
+    // network so the preview is loadable in browser tests.
+    if (CONSENSUSHEALTH_E2E && target.pathname.startsWith("/profile_images/e2e/")) {
+      const img = await downloadAvatarImage(target.toString());
+      if (!img.ok) {
+        res.status(502).json({ error: "upstream_fetch_failed" });
+        return;
+      }
+      res.setHeader("Content-Type", "image/png");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.end(Buffer.from(img.bytes));
+      return;
+    }
 
     const upstream = await fetch(target.toString(), {
       redirect: "follow",
@@ -1785,6 +1805,9 @@ app.post(
         proposalId: access.proposalId,
       });
       row = result.row;
+      // Deliberate self-stance: an account an admin restored elsewhere is enrolled
+      // here too; its earlier hidden answers in other questions stay hidden.
+      await enrollRestoredAccountOnSelfStance(client, user.x_user_id, access.proposalId);
       await client.query("COMMIT");
     } catch (e) {
       await client.query("ROLLBACK");
@@ -1868,6 +1891,12 @@ app.post("/api/admin/remove-user", async (req, res, next) => {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+      // Shared identity lock: ordered with admin add/edit/refresh/galaxy removal
+      // and privacy deletion on the same account (identityLock.ts).
+      const heldKeys = await lockIdentityKeys(client, {
+        ids: [target.xUserId],
+        handles: [target.handle],
+      });
 
       let existingRow: Record<string, unknown> | null = null;
       if (target.xUserId) {
@@ -1888,6 +1917,10 @@ app.post("/api/admin/remove-user", async (req, res, next) => {
         normalizeRemovedHandle(existingRow?.handle ?? target.handle) || null;
       const resolvedXUserId =
         normalizeRemovedXUserId(existingRow?.x_user_id ?? target.xUserId) || null;
+      await lockLateIdentityKeys(client, heldKeys, {
+        ids: [resolvedXUserId],
+        handles: [resolvedHandle],
+      });
       if (!resolvedHandle && !resolvedXUserId) {
         await client.query("ROLLBACK");
         res.status(400).json({ error: "target_required" });
@@ -1950,26 +1983,59 @@ app.post("/api/admin/remove-user", async (req, res, next) => {
       client.release();
     }
   } catch (err) {
+    if (err instanceof IdentityBusyError) {
+      res.status(503).json({ error: "busy_retry" });
+      return;
+    }
     next(err);
   }
 });
 
-app.post(
-  "/api/admin/stance",
-  createAdminStanceHandler({
-    getSessionUser,
-    isPrivilegedManualEditorHandle,
-    normalizeHandle,
-    normalizeStanceValue,
-    resolveProposalAccess: async ({ rawProposal, sessionHandle }) =>
-      resolveProposalAccessAsync(pool, { rawProposal, sessionHandle }),
-    getProposalById,
-    isFinalProposalStatus,
-    pool,
-    findBlockedAdminTarget,
-    upsertStanceWithHistory,
-  })
-);
+const adminHandlers = createAdminHandlers({
+  getSessionUser,
+  isPrivilegedManualEditorHandle,
+  normalizeHandle,
+  normalizeStanceValue,
+  resolveProposalAccess: async ({ rawProposal, sessionHandle }: { rawProposal: unknown; sessionHandle: unknown }) =>
+    resolveProposalAccessAsync(pool, { rawProposal, sessionHandle }),
+  getProposalById,
+  isFinalProposalStatus,
+  pool,
+  upsertStanceWithHistory,
+  resolveXAccount: (handle, opts) =>
+    resolveXAccountForAdmin(handle, { apiKey: PROFILE_ENRICHMENT_KEY, signal: opts.signal }),
+  downloadAvatar: (url, opts) => downloadAvatarImage(url, { signal: opts.signal }),
+  storeAvatar: (xUserId, image) => storeAvatarFile(AVATARS_DIR, xUserId, image),
+  hasLocalAvatar: (publicPath) => {
+    const m = String(publicPath ?? "").match(/^\/avatars\/([^/\\?#]+)$/);
+    if (!m) return false;
+    try {
+      return fs.existsSync(path.join(AVATARS_DIR, path.basename(m[1]!)));
+    } catch {
+      return false;
+    }
+  },
+  verifyPost: ({ signal, ...args }) =>
+    verifyStanceExplanationPost({ ...args, fetchImpl: fetchWithSignal(fetch, signal) }),
+  seedXUserIdForHandle: async (handle) => {
+    const seeds = await loadSeededAccountsForCommunityShared([
+      path.resolve(process.cwd(), "public", "data", "accounts_stanced.json"),
+      path.resolve(DIST_PATH, "data", "accounts_stanced.json"),
+    ]);
+    for (const s of seeds) {
+      if (normalizeHandle(s.handle) !== handle) continue;
+      const id = String(s.x_user_id ?? "").trim();
+      if (/^\d+$/.test(id)) return id;
+    }
+    return null;
+  },
+  onRosterChanged: () => invalidateStatsCache(),
+});
+
+app.post("/api/admin/stance", adminHandlers.postAdminStance);
+app.post("/api/admin/x-account/lookup", adminHandlers.postLookup);
+app.post("/api/admin/profile-refresh", adminHandlers.postProfileRefresh);
+app.post("/api/admin/galaxy-removal", adminHandlers.postGalaxyRemoval);
 
 app.get(
   "/api/stance-playback-sequence",
@@ -2000,6 +2066,7 @@ app.get(
         FROM user_proposal_stance_history sh
         WHERE sh.changed_by = 'user'
           AND sh.proposal_id = $1
+          AND ${publicHistoryRowSql("sh")}
         ORDER BY sh.x_user_id ASC, sh.changed_at ASC
       )
       SELECT
@@ -2131,6 +2198,7 @@ app.get(
     const params: string[] = [];
     params.push(proposalId);
     where.push(`sh.proposal_id = $${params.length}`);
+    where.push(publicHistoryRowSql("sh"));
     if (xUserId) {
       params.push(xUserId);
       where.push(`sh.x_user_id = $${params.length}`);

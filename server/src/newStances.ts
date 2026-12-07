@@ -1,3 +1,4 @@
+import { moderationVisibleSql } from "./galaxyMembership.js";
 import type { Pool } from "pg";
 import { normalizeStanceValue } from "./stanceHistory.js";
 import { DEFAULT_PROPOSAL_ID, type ProposalId } from "./proposalCatalog.js";
@@ -99,6 +100,7 @@ export async function queryNewStanceEvents(
       ON ups.x_user_id = cu.x_user_id AND ups.proposal_id = $1
     WHERE l.rn = 1
       AND trim(coalesce(cu.handle, '')) <> ''
+      AND ${moderationVisibleSql("ups.x_user_id", "ups.proposal_id")}
       ${afterSql}
     ORDER BY l.changed_at DESC, l.id DESC
     LIMIT ${limitParam}

@@ -2,6 +2,7 @@
  * Public Consensus Overview aggregates from canonical user_proposal_stances.
  */
 
+import { moderationVisibleSql } from "./galaxyMembership.js";
 import type { Pool } from "pg";
 
 export type OverviewProposalAggregate = {
@@ -49,6 +50,7 @@ export async function queryConsensusOverview(
           COUNT(*) FILTER (WHERE ups.stance = 'approve')::int AS approve
         FROM user_proposal_stances ups
         WHERE ups.proposal_id = ANY($1::text[])
+          AND ${moderationVisibleSql("ups.x_user_id", "ups.proposal_id")}
         GROUP BY ups.proposal_id
       `,
       [allIds]
@@ -87,6 +89,7 @@ export async function queryConsensusOverview(
                COUNT(*)::int AS stance_selections
         FROM user_proposal_stances ups
         WHERE ups.proposal_id = ANY($1::text[])
+          AND ${moderationVisibleSql("ups.x_user_id", "ups.proposal_id")}
       `,
       [ongoingIds]
     );

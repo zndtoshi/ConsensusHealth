@@ -28,12 +28,22 @@ export function isRemovedCommunityUser(
   return false;
 }
 
+/**
+ * Drop rows hidden by a site-wide moderation removal. `restoredXUserIds` are
+ * database identities explicitly restored for the galaxy being read (see
+ * galaxyMembership.ts): they stay visible there and nowhere else.
+ */
 export function filterOutRemovedCommunityUsers<T extends { handle?: unknown; x_user_id?: unknown; xUserId?: unknown }>(
   rows: T[],
-  removed: { handles: Set<string>; xUserIds: Set<string> }
+  removed: { handles: Set<string>; xUserIds: Set<string> },
+  restoredXUserIds?: ReadonlySet<string>
 ): T[] {
   if (!removed.handles.size && !removed.xUserIds.size) return rows;
-  return rows.filter((row) => !isRemovedCommunityUser(row, removed));
+  return rows.filter((row) => {
+    if (!isRemovedCommunityUser(row, removed)) return true;
+    const id = normalizeRemovedXUserId(row?.x_user_id ?? row?.xUserId);
+    return Boolean(id && restoredXUserIds?.has(id));
+  });
 }
 
 export function resolveRemovalTarget(input: {

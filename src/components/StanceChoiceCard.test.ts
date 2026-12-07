@@ -74,7 +74,8 @@ test("self-service stance writes are enabled for ongoing proposals; final stays 
   assert.ok(adminRoute >= 0);
   assert.match(serverSrc.slice(userRoute, userRoute + 1600), /proposal_stances_frozen|isFinalProposalStatus/);
   assert.match(serverSrc, /SELF_STANCE_UPDATES_ENABLED:\s*boolean\s*=\s*true/);
-  assert.match(serverSrc, /createAdminStanceHandler/);
+  // Admin stance tools (renamed to createAdminHandlers in CH-ADMIN-VERIFIED-X-ADD).
+  assert.match(serverSrc, /createAdminHandlers/);
   assert.match(serverSrc, /isPrivilegedManualEditorHandle/);
   const adminHandlerSrc = readFileSync(join(root, "server", "src", "adminStanceHandlers.ts"), "utf8");
   assert.match(adminHandlerSrc, /isFinalProposalStatus/);

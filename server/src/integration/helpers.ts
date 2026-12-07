@@ -3,6 +3,7 @@
  * Not a test file — excluded from require-integration-passes file list.
  */
 
+import { ensureGalaxyMembershipTables } from "../galaxyMembership.js";
 import { randomBytes } from "node:crypto";
 import { Pool, type PoolConfig } from "pg";
 import { ensureNameTheForkSchema } from "../nameTheFork.js";
@@ -273,4 +274,6 @@ export async function ensureAccountDeletionSchema(pool: Pool): Promise<void> {
 
   // Account deletion touches Name the Fork tables; keep fixtures production-compatible.
   await ensureNameTheForkSchema(pool);
+  // Public readers reference the galaxy-membership tables (CH-ADMIN-VERIFIED-X-ADD).
+  await ensureGalaxyMembershipTables(pool);
 }

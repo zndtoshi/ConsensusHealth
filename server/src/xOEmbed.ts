@@ -8,7 +8,8 @@
  * oEmbed endpoint (redirect: "manual"; any 3xx is rejected).
  */
 
-import { fetchWithTimeout, isXApiTimeoutError, X_API_REQUEST_TIMEOUT_MS } from "./xApiUsers.js";
+import { X_API_REQUEST_TIMEOUT_MS } from "./xApiUsers.js";
+import { BodyTooLargeError, DeadlineExceededError, fetchBodyWithDeadline } from "./fetchWithDeadline.js";
 import { extractTweetTextFromOEmbedHtml } from "./oembedTweetText.js";
 import { isConsensusHealthE2E } from "./e2eMockIdentity.js";
 
@@ -89,34 +90,6 @@ function extractHandleFromAuthorUrl(raw: unknown): string | null {
   }
 }
 
-async function readBodyLimited(res: Response, maxBytes: number): Promise<string | null> {
-  const reader = res.body?.getReader?.();
-  if (!reader) {
-    const text = await res.text();
-    if (text.length > maxBytes) return null;
-    return text;
-  }
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      total += value.byteLength;
-      if (total > maxBytes) {
-        try {
-          await reader.cancel();
-        } catch {
-          // ignore
-        }
-        return null;
-      }
-      chunks.push(value);
-    }
-  }
-  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString("utf8");
-}
-
 /**
  * Verify a public post via fixed oEmbed endpoint only.
  * `canonicalPostUrl` must already be parser-canonicalized (https://x.com/{user}/status/{id}).
@@ -143,6 +116,12 @@ export async function verifyPublicPostViaOEmbed(args: {
     if (expectedTweetId === "9990000000000000002") {
       return { ok: false, reason: "timeout", statusHint: 503 };
     }
+    if (expectedTweetId === "9990000000000000003") {
+      return { ok: false, reason: "oembed_author_mismatch", statusHint: 403 };
+    }
+    if (expectedTweetId === "9990000000000000004") {
+      return { ok: false, reason: "tweet_unavailable", statusHint: 404 };
+    }
     return {
       ok: true,
       tweetId: expectedTweetId,
@@ -161,23 +140,22 @@ export async function verifyPublicPostViaOEmbed(args: {
   }
 
   const fetchImpl = args.fetchImpl ?? fetch;
-  let res: Response;
+  // One deadline covers connect, headers AND body; the body is capped while
+  // streaming; redirects are never followed (fetchBodyWithDeadline).
+  let res: Awaited<ReturnType<typeof fetchBodyWithDeadline>>;
   try {
-    res = await fetchWithTimeout(
+    res = await fetchBodyWithDeadline(
       fetchImpl,
       requestUrl,
-      {
-        method: "GET",
-        headers: { accept: "application/json" },
-        // Never auto-follow: a 3xx Location could point anywhere. Contact only
-        // the fixed publish.x.com/oembed URL; reject redirects as unavailable.
-        redirect: "manual",
-      },
-      args.timeoutMs ?? X_API_REQUEST_TIMEOUT_MS
+      { method: "GET", headers: { accept: "application/json" } },
+      { timeoutMs: args.timeoutMs ?? X_API_REQUEST_TIMEOUT_MS, maxBytes: X_OEMBED_MAX_BODY_BYTES }
     );
   } catch (err) {
-    if (isXApiTimeoutError(err)) {
+    if (err instanceof DeadlineExceededError) {
       return { ok: false, reason: "timeout", statusHint: 503 };
+    }
+    if (err instanceof BodyTooLargeError) {
+      return { ok: false, reason: "oembed_malformed", statusHint: 502 };
     }
     return { ok: false, reason: "oembed_unavailable", statusHint: 503 };
   }
@@ -193,10 +171,7 @@ export async function verifyPublicPostViaOEmbed(args: {
     return { ok: false, reason: "oembed_unavailable", statusHint: res.status >= 500 ? 503 : 502 };
   }
 
-  const body = await readBodyLimited(res, X_OEMBED_MAX_BODY_BYTES);
-  if (body == null) {
-    return { ok: false, reason: "oembed_malformed", statusHint: 502 };
-  }
+  const body = Buffer.from(res.bytes).toString("utf8");
 
   let json: Record<string, unknown>;
   try {

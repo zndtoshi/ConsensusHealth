@@ -23,6 +23,7 @@ import {
 import { isPrivilegedManualEditorHandle } from "./stanceHistory.js";
 import { canAccessAdminOnlyProposal } from "./proposalAccessPolicy.js";
 import { ensureStanceExplanationTable } from "./stanceExplanations.js";
+import { ensureGalaxyMembershipTables } from "./galaxyMembership.js";
 
 export {
   BIP110_COMPAT_PROPOSAL_ID,
@@ -179,6 +180,9 @@ async function ensureSchemaObjects(client: PoolClient): Promise<void> {
   );
 
   await ensureStanceExplanationTable(client);
+  // Additive, idempotent (no migration-version bump, no backfill): galaxy-scoped
+  // removal audit + per-galaxy moderation restorations.
+  await ensureGalaxyMembershipTables(client);
 }
 
 async function cleanupDuplicateProposalHistory(client: PoolClient): Promise<void> {

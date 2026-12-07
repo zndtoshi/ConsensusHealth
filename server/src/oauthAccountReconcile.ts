@@ -273,15 +273,60 @@ export async function reassignCommunityUserDependents(
       ...toStances.map((r) => r.proposal_id),
     ]);
 
+    // Galaxy removals (CH-ADMIN-VERIFIED-X-ADD): a stance is eligible to win only
+    // if it is newer than the latest removal for that question on EITHER
+    // identity, so merging identities at sign-in can never restore a removed
+    // membership. Questions without a removal behave exactly as before.
+    const removalAt = new Map<string, number>();
+    const hasRemovals = await tableExists(client, "proposal_stance_removals");
+    if (hasRemovals) {
+      const rem = await client.query(
+        `SELECT proposal_id, max(removed_at) AS removed_at
+         FROM proposal_stance_removals
+         WHERE x_user_id = ANY($1::text[])
+         GROUP BY proposal_id`,
+        [[fromXUserId, toXUserId]]
+      );
+      for (const r of rem.rows) removalAt.set(String(r.proposal_id), asTime(r.removed_at));
+    }
+    const eligible = (row: StanceRow | undefined, proposalId: string): StanceRow | undefined => {
+      const at = removalAt.get(proposalId);
+      if (!row || at == null) return row;
+      return asTime(row.updated_at) > at ? row : undefined;
+    };
+
     const winningByProposal = new Map<string, StanceRow>();
     for (const proposalId of allProposalIds) {
+      const toRow = toByProposal.get(proposalId);
       const winner = pickWinningProposalStance(
-        toByProposal.get(proposalId),
-        fromStances.find((r) => r.proposal_id === proposalId)
+        eligible(toRow, proposalId),
+        eligible(
+          fromStances.find((r) => r.proposal_id === proposalId),
+          proposalId
+        )
       );
       if (winner) {
         winningByProposal.set(proposalId, winner);
         await upsertStance(client, toXUserId, winner);
+      } else if (toRow && hasRemovals) {
+        // The surviving identity holds a stance that predates a removal of the
+        // other identity: record and remove it (no membership restored by merge).
+        const snap = await client.query(
+          `SELECT to_jsonb(e) - 'x_user_id' AS snapshot
+           FROM user_proposal_stance_explanations e
+           WHERE e.x_user_id = $1 AND e.proposal_id = $2`,
+          [toXUserId, proposalId]
+        );
+        await client.query(
+          `INSERT INTO proposal_stance_removals
+             (x_user_id, proposal_id, removed_stance, removed_explanation, removed_by)
+           VALUES ($1, $2, $3, $4::jsonb, 'system:identity_merge')`,
+          [toXUserId, proposalId, toRow.stance, snap.rows[0]?.snapshot ?? null]
+        );
+        await client.query(
+          `DELETE FROM user_proposal_stances WHERE x_user_id = $1 AND proposal_id = $2`,
+          [toXUserId, proposalId]
+        );
       }
     }
 
@@ -338,6 +383,25 @@ export async function reassignCommunityUserDependents(
       toXUserId,
       fromXUserId,
     ]);
+  }
+
+  // Removal audit rows move with the identity (they would otherwise cascade away
+  // when the old identity row is deleted).
+  if (await tableExists(client, "proposal_stance_removals")) {
+    await client.query(`UPDATE proposal_stance_removals SET x_user_id = $1 WHERE x_user_id = $2`, [
+      toXUserId,
+      fromXUserId,
+    ]);
+  }
+  // Explicit per-galaxy moderation restorations move too (never created here).
+  if (await tableExists(client, "moderation_restorations")) {
+    await client.query(
+      `INSERT INTO moderation_restorations (x_user_id, proposal_id, restored_by, restored_at)
+       SELECT $1, proposal_id, restored_by, restored_at FROM moderation_restorations WHERE x_user_id = $2
+       ON CONFLICT (x_user_id, proposal_id) DO NOTHING`,
+      [toXUserId, fromXUserId]
+    );
+    await client.query(`DELETE FROM moderation_restorations WHERE x_user_id = $1`, [fromXUserId]);
   }
 
   for (const table of DEPENDENT_SIMPLE_TABLES) {

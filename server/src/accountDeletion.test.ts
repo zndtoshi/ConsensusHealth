@@ -21,6 +21,7 @@ function makeFakePool(opts?: {
   const deleted: string[] = [];
   const upserted: string[] = [];
   const updated: string[] = [];
+  const locks: string[] = [];
   let inTx = false;
   let committed = false;
   let rolledBack = false;
@@ -40,6 +41,11 @@ function makeFakePool(opts?: {
       if (text === "rollback") {
         inTx = false;
         rolledBack = true;
+        return { rows: [], rowCount: 0 };
+      }
+      // Shared identity lock (CH-ADMIN-VERIFIED-X-ADD), taken before the tombstone.
+      if (text.startsWith("set local lock_timeout") || text.startsWith("select pg_advisory_xact_lock")) {
+        locks.push(text);
         return { rows: [], rowCount: 0 };
       }
       if (text.startsWith("insert into privacy_suppressions")) {
@@ -76,6 +82,7 @@ function makeFakePool(opts?: {
   const pool = {
     deleted,
     upserted,
+    locks,
     updated,
     get committed() {
       return committed;
@@ -137,6 +144,8 @@ test("deleteAuthenticatedAccount upserts privacy tombstone and deletes expected 
   assert.ok(pool.committed);
   assert.ok(pool.upserted.includes("privacy_suppressions"));
   assert.ok(!pool.deleted.includes("privacy_suppressions"));
+  // The deletion takes the shared identity lock (id + handle keys).
+  assert.equal(pool.locks.filter((t) => t.startsWith("select pg_advisory_xact_lock")).length, 2);
   for (const table of ACCOUNT_DELETION_SQL_TABLES) {
     if (table === "privacy_suppressions") continue;
     assert.ok(pool.deleted.includes(table), `expected delete of ${table}`);

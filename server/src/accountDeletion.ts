@@ -4,6 +4,7 @@
  * Writes a privacy_suppressions tombstone so curated seed identities cannot return.
  */
 
+import { lockIdentityKeys } from "./identityLock.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { Request, Response, NextFunction } from "express";
@@ -53,6 +54,9 @@ export async function deleteAuthenticatedAccount(
   let hadRow = false;
   try {
     await client.query("BEGIN");
+    // Shared identity lock: an admin add/edit/refresh/removal on this account is
+    // strictly ordered with this deletion (identityLock.ts).
+    await lockIdentityKeys(client, { ids: [xUserId], handles: [handle] });
 
     // Tombstone first so seed suppression survives even if later deletes fail mid-way
     // after commit of a partial path — kept in the same transaction.

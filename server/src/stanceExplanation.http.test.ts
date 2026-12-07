@@ -12,7 +12,7 @@ import { getProposalById, isFinalProposalStatus } from "./proposalCatalog.js";
 import { resolveProposalAccess } from "./proposals.js";
 import { isPrivilegedManualEditorHandle, normalizeStanceValue } from "./stanceHistory.js";
 import { createStanceExplanationHandlers } from "./stanceExplanationHandlers.js";
-import { createAdminStanceHandler } from "./adminStanceHandlers.js";
+import { createAdminHandlers } from "./adminStanceHandlers.js";
 import {
   confirmExplanationForStance,
   deleteStanceExplanation,
@@ -114,6 +114,13 @@ function makeFakePool(seed?: {
       if (text === "begin" || text === "commit" || text === "rollback") {
         return { rows: [] };
       }
+      // Identity lock + guards used by the admin member edit (CH-ADMIN-VERIFIED-X-ADD).
+      if (text.startsWith("set local ")) return { rows: [] };
+      if (text.startsWith("select pg_advisory_xact_lock")) return { rows: [] };
+      if (text.startsWith("select pg_try_advisory_xact_lock")) return { rows: [{ ok: true }] };
+      if (text.includes("from privacy_suppressions")) return { rows: [], rowCount: 0 };
+      if (text.includes("from removed_community_users")) return { rows: [], rowCount: 0 };
+      if (text.includes("from moderation_restorations")) return { rows: [], rowCount: 0 };
       throw new Error(`Unexpected SQL in fake pool: ${text.slice(0, 120)}`);
     },
     async connect() {
@@ -169,7 +176,7 @@ function makeApp(opts: {
     fetchImpl: opts.fetchImpl,
   });
 
-  const adminHandler = createAdminStanceHandler({
+  const adminHandler = createAdminHandlers({
     getSessionUser: () => session,
     isPrivilegedManualEditorHandle,
     normalizeHandle: (v) => String(v ?? "").trim().toLowerCase().replace(/^@+/, ""),
@@ -178,8 +185,17 @@ function makeApp(opts: {
     getProposalById: (id) => getProposalById(id),
     isFinalProposalStatus,
     pool: opts.pool as never,
-    // No tombstoned/removed identities in this fixture.
-    findBlockedAdminTarget: async () => null,
+    // Verified Add is not exercised here; a member edit never calls the provider.
+    resolveXAccount: async () => {
+      throw new Error("provider must not be called by a member edit");
+    },
+    downloadAvatar: async () => ({ ok: false, reason: "no_profile_image" }),
+    storeAvatar: async () => {
+      throw new Error("not used");
+    },
+    hasLocalAvatar: () => false,
+    verifyPost: async () => ({ ok: false, status: 503, error: "verification_unavailable" }),
+    seedXUserIdForHandle: async () => null,
     upsertStanceWithHistory: async (_client, args) => {
       opts.pool._stances.set(`${args.xUserId}:${args.proposalId}`, {
         x_user_id: args.xUserId,
@@ -195,7 +211,7 @@ function makeApp(opts: {
         },
       };
     },
-  });
+  }).postAdminStance;
 
   app.put("/api/stance-explanation", explanationHandlers.putStanceExplanation);
   app.delete("/api/stance-explanation", explanationHandlers.deleteStanceExplanationHandler);
@@ -490,6 +506,8 @@ test("production verify path maps timeout/abort to temporary failure without wri
 test("production admin stance: final BIP-110 blocks any target; hampus_s is not admin", async () => {
   const pool = makeFakePool({
     community: [{ x_user_id: "9", handle: "alice", followers_count: 1 }],
+    // alice is a current member of BIP54 (member edits are members-only now).
+    stances: [{ x_user_id: "9", proposal_id: "bip54", stance: "neutral" }],
   });
   const adminApp = makeApp({
     session: { x_user_id: "1", handle: "zndtoshi" },
@@ -508,7 +526,7 @@ test("production admin stance: final BIP-110 blocks any target; hampus_s is not 
     const okOngoing = await fetch(`${base}/api/admin/stance`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ handle: "alice", stance: "approve", proposal: "bip54" }),
+      body: JSON.stringify({ x_user_id: "9", handle: "alice", stance: "approve", proposal: "bip54" }),
     });
     assert.equal(okOngoing.status, 200);
   });
