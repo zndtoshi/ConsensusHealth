@@ -117,7 +117,7 @@ const QUANTUM_FREEZE_PRESENTATION: ProposalPresentation = {
     {
       heading: "What “freeze” means",
       body:
-        "Affected coins could no longer be spent under their existing signature rules. Which coins qualify, when, and whether owners could later recover them are all disputed. Your answer records a position on the principle, not on a specific proposal.",
+        "Affected coins could no longer be spent under their existing signature rules. This need not mean permanent destruction: proposed recovery paths could let owners reclaim funds with additional proof, but recovery is not guaranteed. Your answer is about the principle, not a specific proposal.",
     },
     {
       heading: "The concern",
@@ -127,17 +127,22 @@ const QUANTUM_FREEZE_PRESENTATION: ProposalPresentation = {
     {
       heading: "Why some say yes",
       body:
-        "Freezing would stop an attacker from taking vulnerable coins and keep genuinely lost coins from re-entering circulation through theft. Proposed migration and recovery mechanisms differ.",
+        "Supporters want to prevent quantum theft through migration to safer signatures and restrictions on vulnerable spending. Once signatures can be forged, they argue, a valid signature alone no longer proves ownership.",
     },
     {
       heading: "Why some say no",
       body:
-        "It would override existing spending rights and could lock out legitimate owners who have not migrated.",
+        "Opponents see a violation of existing spending rights: legitimate owners could miss a migration deadline and lose access. They also warn about precedents for future freezes and a contentious chain split.",
     },
     {
       heading: "Keep in mind",
       body:
-        "Inactivity does not prove keys are lost. Not every early coin is proven to belong to Satoshi, and vulnerable coins are not necessarily old.",
+        "Inactivity does not prove keys are lost. The signature-retirement approach discussed by Lopp targets security characteristics, not owner identity or coin age. It could affect anyone's vulnerable coins, not just those attributed to Satoshi.",
+    },
+    {
+      heading: "Discussion, not an activated change",
+      body:
+        "In his December 7, 2026 article, Jameson Lopp describes BIP-361 as a draft without an activation path or broad consensus. He distinguishes preparing voluntary migration from deciding whether to retire vulnerable signatures later.",
     },
     {
       heading: "What this is",
@@ -162,6 +167,10 @@ const QUANTUM_FREEZE_PRESENTATION: ProposalPresentation = {
     {
       label: "BIP-361 — draft, migration/sunset discussion",
       href: "https://github.com/bitcoin/bips/blob/master/bip-0361.mediawiki",
+    },
+    {
+      label: "Jameson Lopp — Kill the Curve or No Coin Left Behind? (arguments for and against)",
+      href: "https://blog.lopp.net/kill-the-curve-or-no-coin-left-behind/",
     },
   ],
 };

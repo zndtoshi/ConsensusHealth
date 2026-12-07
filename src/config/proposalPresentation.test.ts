@@ -91,6 +91,11 @@ test("topic context content matches the approved copy and stays neutral", () => 
   assert.match(text, /not a binding Bitcoin vote/);
   assert.match(text, /Inactivity does not prove keys are lost/);
   assert.match(text, /Nobody knows when, or whether/);
+  assert.match(text, /recovery is not guaranteed/);
+  assert.match(text, /not owner identity or coin age/);
+  assert.match(text, /legitimate owners could miss a migration deadline/);
+  assert.match(text, /December 7, 2026/);
+  assert.match(text, /draft without an activation path or broad consensus/);
   assert.doesNotMatch(text, /has already happened/i);
   const hrefs = (p.sources || []).map((s) => s.href);
   assert.deepEqual(hrefs, [
@@ -99,6 +104,7 @@ test("topic context content matches the approved copy and stays neutral", () => 
     "https://x.com/saylor/status/2128846447642812588",
     "https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki",
     "https://github.com/bitcoin/bips/blob/master/bip-0361.mediawiki",
+    "https://blog.lopp.net/kill-the-curve-or-no-coin-left-behind/",
   ]);
   // Never characterize Saylor as endorsing a freeze.
   assert.doesNotMatch(JSON.stringify(p), /Saylor[^"]*(endorse|supports? freez)/i);
