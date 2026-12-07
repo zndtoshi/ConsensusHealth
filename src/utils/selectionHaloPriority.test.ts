@@ -136,26 +136,26 @@ test("round rim: every neighbour EDGE clears the round opening; selected never m
 
 test("opening is round and MODEST: a circle through the avatar's corners plus a small gap", () => {
   const o70 = selectionOpening(70);
-  // Corner distance of a 70px avatar with 14px corners: 21·√2 + 14; gap 0.12·70 + 2.
+  // Corner distance of a 70px avatar with 14px corners: 21·√2 + 14; gap 0.18·70 + 2.
   assert.ok(Math.abs(o70.cornerDistance - (21 * Math.SQRT2 + 14)) < 1e-9);
-  assert.ok(Math.abs(o70.gap - 10.4) < 1e-9);
-  assert.ok(Math.abs(o70.radius - (o70.cornerDistance + 10.4)) < 1e-9);
+  assert.ok(Math.abs(o70.gap - 14.6) < 1e-9);
+  assert.ok(Math.abs(o70.radius - (o70.cornerDistance + 14.6)) < 1e-9);
   // Rev 2 (owner: neighbours drifted far away): smaller than Rev 1's opening
   // (corner distance + 0.30·70 + 1 = 65.7), so less area is evacuated.
-  assert.ok(o70.radius < o70.cornerDistance + 22 - 10);
+  assert.ok(o70.radius < o70.cornerDistance + 22 - 7);
 });
 
 test("selection priority: small neighbours move into a large account's reserved space", () => {
   // Tiny selected avatar; a large account to its right keeps follower clearance
   // (12 px) to the small portraits around it; small ones elsewhere sit farther out.
   const sel: N = { handle: "sel", x: 0, y: 0, side: 8 };
-  // (Rev 2: the pair sits 10 units closer than in Rev 1 so the small portrait is
-  // inside the pull band of the smaller opening; same 12 px follower spacing.)
-  const big: N = { handle: "big", x: 85, y: 0, side: 56 };
+  // Start outside the wider opening (edge at 62, radius 58.3), within its pull
+  // band, to exercise inward movement; keep the same 12 px follower spacing.
+  const big: N = { handle: "big", x: 90, y: 0, side: 56 };
   const smalls: N[] = [
-    { handle: "s-up", x: 85, y: -28 - 12 - 6, side: 12 }, // above the large one, held off by its spacing
+    { handle: "s-up", x: 90, y: -28 - 12 - 6, side: 12 }, // above the large one, held off by its spacing
     { handle: "s-ul", x: 50, y: -60, side: 12 },
-    // Within the pull band (0.5·side outside the Rev 2 modest opening, radius 54.1).
+    // Within the pull band (0.5·side outside the opening, radius 58.3).
     { handle: "s-left", x: -90, y: 0, side: 12 },
     { handle: "s-down", x: 0, y: 90, side: 12 },
   ];
