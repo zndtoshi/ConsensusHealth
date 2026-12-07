@@ -1273,8 +1273,8 @@ export default function App() {
   /** Three scrollable stance columns (avatars + names) instead of force graph; mutually exclusive with Plebs / equal size / manual edit. */
   const [stanceListsViewEnabled, setStanceListsViewEnabled] = useState(false);
   const [plebsMode, setPlebsMode] = useState(false);
-  const [seedOnlyMode, setSeedOnlyMode] = useState(false);
-  const [selfReportedMode, setSelfReportedMode] = useState(false);
+  const [seedOnlyPreference, setSeedOnlyMode] = useState(false);
+  const [selfReportedPreference, setSelfReportedMode] = useState(false);
   const [influencersMode, setInfluencersMode] = useState(false);
   /** "With explanations" roster filter (session-only, default off). */
   const [explanationsOnly, setExplanationsOnly] = useState(false);
@@ -1806,6 +1806,12 @@ export default function App() {
     () => me?.authenticated === true && isStanceAnalyst(me?.handle),
     [me?.authenticated, me?.handle]
   );
+  // Temporarily hide source filters on Coin freeze, without leaving a hidden
+  // filter active or losing the analyst's selection on other galaxies.
+  const showStanceSourceFilters =
+    isStanceAnalystUser && (showOverview || activeProposalId !== "quantum-freeze");
+  const seedOnlyMode = showStanceSourceFilters && seedOnlyPreference;
+  const selfReportedMode = showStanceSourceFilters && selfReportedPreference;
   const adminGalaxiesEnabled = useMemo(
     () => proposalCatalogReady && proposalCatalog.filter((p) => p.enabled).length > 1,
     [proposalCatalog, proposalCatalogReady]
@@ -8092,7 +8098,7 @@ export default function App() {
                   <span>Influencers (&gt;3k followers)</span>
                   <span style={styles.optionsState}>{influencersMode ? "ON" : "OFF"}</span>
                 </label>
-                {isStanceAnalystUser ? (
+                {showStanceSourceFilters ? (
                   <>
                     <label style={styles.optionsItem}>
                       <input
