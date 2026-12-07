@@ -86,7 +86,7 @@ test("topic context content matches the approved copy and stays neutral", () => 
   const p = getProposalPresentation(topic);
   assert.equal(p.kind, "topic");
   assert.equal(p.question, "Freeze coins to prevent quantum theft?");
-  assert.match(p.scope || "", /potentially including coins attributed to Satoshi\?$/);
+  assert.equal(p.scope, "Should Bitcoin change its rules to freeze coins still vulnerable to quantum attacks, potentially including those attributed to Satoshi?");
   const text = (p.context || []).map((b) => `${b.heading} ${b.body}`).join(" ");
   assert.match(text, /not a binding Bitcoin vote/);
   assert.match(text, /Inactivity does not prove keys are lost/);

@@ -112,7 +112,7 @@ const QUANTUM_FREEZE_PRESENTATION: ProposalPresentation = {
   neutralChipClass: "stanceSeg--white",
   question: "Freeze coins to prevent quantum theft?",
   scope:
-    "Should Bitcoin change its rules to freeze quantum-vulnerable coins that have not moved to quantum-resistant protection, potentially including coins attributed to Satoshi?",
+    "Should Bitcoin change its rules to freeze coins still vulnerable to quantum attacks, potentially including those attributed to Satoshi?",
   context: [
     {
       heading: "What “freeze” means",
