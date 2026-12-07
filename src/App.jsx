@@ -59,6 +59,13 @@ import {
   filterSelfReportedAccounts,
   isStanceAnalyst,
 } from "./utils/stanceAnalyst";
+import {
+  OVERLAP_SOURCE_PROPOSAL_ID,
+  OVERLAP_TARGET_PROPOSAL_ID,
+  buildBip110StanceIndex,
+  canUseStanceOverlapFilter,
+  filterNeverFreezeBip110Approve,
+} from "./utils/stanceOverlap";
 import { assertHaloAvatarAdmin, isHaloAvatarAdmin } from "./utils/haloAvatarAdmin";
 import { HaloAvatarModal } from "./components/HaloAvatarModal";
 import { StanceChoiceCard } from "./components/StanceChoiceCard";
@@ -377,6 +384,8 @@ function resolveAvatarUrlForAccount(a, baseNoSlash, missingSrc) {
 
 /** Stable empty option list for the avatar keyboard listbox while a question loads. */
 const EMPTY_AVATAR_OPTIONS = [];
+/** Stable empty roster (keeps memo identities stable while a filter has no result yet). */
+const EMPTY_ACCOUNTS = [];
 
 const STANCE = {
   AGAINST: "against",
@@ -1278,6 +1287,11 @@ export default function App() {
   const [influencersMode, setInfluencersMode] = useState(false);
   /** "With explanations" roster filter (session-only, default off). */
   const [explanationsOnly, setExplanationsOnly] = useState(false);
+  /** Admin-only "Never freeze + BIP110 approve" (Coin freeze; session-only, default off). */
+  const [stanceOverlapPreference, setStanceOverlapPreference] = useState(false);
+  /** BIP110 roster for the overlap: { status: idle|loading|ok|error, index }. */
+  const [stanceOverlapData, setStanceOverlapData] = useState({ status: "idle", index: null });
+  const [stanceOverlapRetry, setStanceOverlapRetry] = useState(0);
   const [joinDateFilterEnabled, setJoinDateFilterEnabled] = useState(false);
   // Draft years drive slider UI during drag; committed years drive graph membership.
   const [joinDateMinYear, setJoinDateMinYear] = useState(null);
@@ -1812,6 +1826,16 @@ export default function App() {
     isStanceAnalystUser && (showOverview || activeProposalId !== "quantum-freeze");
   const seedOnlyMode = showStanceSourceFilters && seedOnlyPreference;
   const selfReportedMode = showStanceSourceFilters && selfReportedPreference;
+  // Admin-only overlap filter: signed-in @zndtoshi viewing Coin freeze only.
+  const canUseStanceOverlap = useMemo(
+    () => canUseStanceOverlapFilter(me),
+    [me]
+  );
+  const showStanceOverlapFilter =
+    canUseStanceOverlap && !showOverview && activeProposalId === OVERLAP_TARGET_PROPOSAL_ID;
+  const stanceOverlapMode = showStanceOverlapFilter && stanceOverlapPreference;
+  /** Changes whenever the signed-in identity changes (drops the admin filter). */
+  const stanceOverlapIdentity = `${me?.authenticated === true ? "1" : "0"}|${String(me?.x_user_id ?? "")}|${safeLower(me?.handle)}`;
   const adminGalaxiesEnabled = useMemo(
     () => proposalCatalogReady && proposalCatalog.filter((p) => p.enabled).length > 1,
     [proposalCatalog, proposalCatalogReady]
@@ -2231,10 +2255,25 @@ export default function App() {
     return keys;
   }, [filterBaseAccounts, labels, activeProposalId]);
 
-  const visibleAccounts = useMemo(() => {
+  // Roster after every display filter except the admin overlap.
+  const explanationFilteredAccounts = useMemo(() => {
     if (!explanationsOnly) return filterBaseAccounts;
     return filterBaseAccounts.filter((a) => explanationEligibleKeys.has(normalizeHandle(a?.handle)));
   }, [filterBaseAccounts, explanationsOnly, explanationEligibleKeys]);
+
+  // Admin overlap (display filter only; totals keep using filterBaseAccounts).
+  // Until the current BIP110 roster has loaded — or when it failed, or the
+  // roster on screen is not Coin freeze's yet — nothing is shown as the overlap
+  // result: no unfiltered or stale roster stands in for it.
+  const stanceOverlapReady =
+    stanceOverlapMode && stanceOverlapData.status === "ok" && accountsProposalId === OVERLAP_TARGET_PROPOSAL_ID;
+  const visibleAccounts = useMemo(() => {
+    if (!stanceOverlapMode) return explanationFilteredAccounts;
+    if (!stanceOverlapReady || !stanceOverlapData.index) return EMPTY_ACCOUNTS;
+    return filterNeverFreezeBip110Approve(explanationFilteredAccounts, stanceOverlapData.index, (a) =>
+      getAccountStanceValue(a, labels)
+    );
+  }, [explanationFilteredAccounts, stanceOverlapMode, stanceOverlapReady, stanceOverlapData.index, labels]);
 
   const joinDateFilterStats = useMemo(() => {
     // Preview count follows draft slider years while dragging; graph uses committed.
@@ -2275,7 +2314,11 @@ export default function App() {
   // the visitor asked for a different group, so stale pan/zoom must not carry over.
   const membershipFilterSignature = `${plebsMode ? 1 : 0}|${influencersMode ? 1 : 0}|${seedOnlyMode ? 1 : 0}|${
     selfReportedMode ? 1 : 0
-  }|${joinDateFilterActive ? `${joinDateCommittedMin}-${joinDateCommittedMax}` : "off"}|${explanationsOnly ? 1 : 0}`;
+  }|${joinDateFilterActive ? `${joinDateCommittedMin}-${joinDateCommittedMax}` : "off"}|${explanationsOnly ? 1 : 0}|${
+    // Admin overlap: pending (empty) and ready are distinct groups, so the camera
+    // also resets when the overlap roster first appears after loading/Retry.
+    stanceOverlapMode ? (stanceOverlapReady ? 2 : 1) : 0
+  }`;
   const membershipFilterSignatureRef = useRef(membershipFilterSignature);
   membershipFilterSignatureRef.current = membershipFilterSignature;
   const appliedFilterSignatureRef = useRef(null);
@@ -3123,6 +3166,43 @@ export default function App() {
     setManualEditChoice("neutral");
     setManualEditError("");
   }, [isPrivilegedEditor]);
+
+  // The admin overlap filter never stays applied (or hidden but active) after
+  // leaving Coin freeze, opening the overview, signing out or switching identity.
+  useEffect(() => {
+    if (showStanceOverlapFilter) return;
+    setStanceOverlapPreference(false);
+  }, [showStanceOverlapFilter]);
+  useEffect(() => {
+    setStanceOverlapPreference(false);
+  }, [stanceOverlapIdentity]);
+
+  // Load the current public BIP110 roster once per enable (and per Retry). A
+  // response is applied only while this exact request is still the live one:
+  // disabling, leaving Coin freeze, changing identity or unmounting aborts it
+  // and discards anything that arrives later. Never requested unless the admin
+  // turned the filter on.
+  useEffect(() => {
+    if (!stanceOverlapMode) {
+      setStanceOverlapData((prev) => (prev.status === "idle" ? prev : { status: "idle", index: null }));
+      return undefined;
+    }
+    const controller = new AbortController();
+    let live = true;
+    setStanceOverlapData({ status: "loading", index: null });
+    fetchCommunityUsersResult({ proposal: OVERLAP_SOURCE_PROPOSAL_ID, signal: controller.signal }).then((result) => {
+      if (!live || controller.signal.aborted) return;
+      if (!result?.ok) {
+        setStanceOverlapData({ status: "error", index: null });
+        return;
+      }
+      setStanceOverlapData({ status: "ok", index: buildBip110StanceIndex(result.users) });
+    });
+    return () => {
+      live = false;
+      controller.abort();
+    };
+  }, [stanceOverlapMode, stanceOverlapIdentity, stanceOverlapRetry]);
 
   useEffect(() => {
     if (isStanceAnalystUser) return;
@@ -7805,6 +7885,11 @@ export default function App() {
     </div>
   ) : null;
   const questionDataHidden = awaitingQuestionData || Boolean(questionErr);
+  // While the overlap is loading or failed, its status is the ONE message over
+  // the galaxy: other filters' empty states (explanations, join date, empty
+  // galaxy) wait until it is ready, so messages never stack on each other.
+  const stanceOverlapStatusShown =
+    !loading && !questionDataHidden && stanceOverlapMode && stanceOverlapData.status !== "ok";
 
   return (
     <div
@@ -8134,6 +8219,21 @@ export default function App() {
                     </label>
                   </>
                 ) : null}
+                {showStanceOverlapFilter ? (
+                  <label style={styles.optionsItem} data-testid="stance-overlap-option">
+                    <input
+                      type="checkbox"
+                      checked={stanceOverlapMode}
+                      onChange={(e) => {
+                        const v = e.target.checked;
+                        if (v) stopHistoryPlayback();
+                        setStanceOverlapPreference(v);
+                      }}
+                    />
+                    <span>Never freeze + BIP110 approve</span>
+                    <span style={styles.optionsState}>{stanceOverlapMode ? "ON" : "OFF"}</span>
+                  </label>
+                ) : null}
                 <label style={styles.optionsItem}>
                   <input
                     type="checkbox"
@@ -8416,12 +8516,53 @@ export default function App() {
                 onActiveChange={onAvatarKeyboardActiveChange}
                 hintRef={kbHintRef}
               />
-              {!questionDataHidden && joinDateFilterActive && filterBaseAccounts.length === 0 ? (
+              {!questionDataHidden && !stanceOverlapStatusShown && joinDateFilterActive && filterBaseAccounts.length === 0 ? (
                 <div className="joinDateEmptyMsg" role="status">
                   No accounts joined X in this range.
                 </div>
               ) : null}
-              {!loading && !questionDataHidden && explanationsOnly && filterBaseAccounts.length > 0 && visibleAccounts.length === 0 ? (
+              {stanceOverlapStatusShown ? (
+                <div className="galaxyEmptyState" role="status" data-testid="stance-overlap-status">
+                  {stanceOverlapData.status === "error" ? (
+                    <>
+                      <div className="galaxyEmptyState__title">Couldn’t load BIP110 stances</div>
+                      <div className="galaxyEmptyState__msg">
+                        The “Never freeze + BIP110 approve” view needs the current BIP110 roster.{" "}
+                        <button
+                          type="button"
+                          className="toolbarBtn"
+                          // The status overlay ignores pointer events (it sits over
+                          // the canvas); its one action must still be clickable.
+                          style={{ pointerEvents: "auto" }}
+                          onClick={() => setStanceOverlapRetry((n) => n + 1)}
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="galaxyEmptyState__title">Loading BIP110 stances…</div>
+                  )}
+                </div>
+              ) : null}
+              {!loading &&
+              !questionDataHidden &&
+              stanceOverlapReady &&
+              explanationFilteredAccounts.length > 0 &&
+              visibleAccounts.length === 0 ? (
+                <div className="galaxyEmptyState" role="status" data-testid="stance-overlap-empty">
+                  <div className="galaxyEmptyState__title">No matching accounts</div>
+                  <div className="galaxyEmptyState__msg">
+                    No “Never freeze” response here also approves BIP110. Turn off “Never freeze + BIP110 approve” to see all.
+                  </div>
+                </div>
+              ) : null}
+              {!loading &&
+              !questionDataHidden &&
+              !stanceOverlapStatusShown &&
+              explanationsOnly &&
+              filterBaseAccounts.length > 0 &&
+              explanationFilteredAccounts.length === 0 ? (
                 <div className="galaxyEmptyState" role="status" data-testid="explanations-empty">
                   <div className="galaxyEmptyState__title">No stance explanations yet</div>
                   <div className="galaxyEmptyState__msg">
@@ -8434,6 +8575,7 @@ export default function App() {
               ) : null}
               {!loading &&
               !questionDataHidden &&
+              !stanceOverlapStatusShown &&
               !joinDateFilterActive &&
               filterBaseAccounts.length === 0 &&
               activeProposalId !== DEFAULT_PROPOSAL_ID ? (
