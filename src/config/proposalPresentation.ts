@@ -155,7 +155,6 @@ const QUANTUM_FREEZE_PRESENTATION: ProposalPresentation = {
       label: "Question that prompted this topic (X)",
       href: "https://x.com/Pledditor/status/2128968991217504455",
     },
-    { label: "Follow-up post (X)", href: "https://x.com/Pledditor/status/2128974704702521593" },
     {
       label: "Michael Saylor's post on quantum-vulnerable signatures (X)",
       href: "https://x.com/saylor/status/2128846447642812588",

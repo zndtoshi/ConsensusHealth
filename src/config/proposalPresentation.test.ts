@@ -101,7 +101,6 @@ test("topic context content matches the approved copy and stays neutral", () => 
   const hrefs = (p.sources || []).map((s) => s.href);
   assert.deepEqual(hrefs, [
     "https://x.com/Pledditor/status/2128968991217504455",
-    "https://x.com/Pledditor/status/2128974704702521593",
     "https://x.com/saylor/status/2128846447642812588",
     "https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki",
     "https://github.com/bitcoin/bips/blob/master/bip-0361.mediawiki",
