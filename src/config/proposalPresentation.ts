@@ -137,12 +137,12 @@ const QUANTUM_FREEZE_PRESENTATION: ProposalPresentation = {
     {
       heading: "Keep in mind",
       body:
-        "Inactivity does not prove keys are lost. The signature-retirement approach discussed by Lopp targets security characteristics, not owner identity or coin age. It could affect anyone's vulnerable coins, not just those attributed to Satoshi.",
+        "Inactivity does not prove keys are lost. Retiring vulnerable signatures would target security characteristics, not owner identity or coin age. It could affect anyone's vulnerable coins, not just those attributed to Satoshi.",
     },
     {
       heading: "Discussion, not an activated change",
       body:
-        "In his December 7, 2026 article, Jameson Lopp describes BIP-361 as a draft without an activation path or broad consensus. He distinguishes preparing voluntary migration from deciding whether to retire vulnerable signatures later.",
+        "As of December 7, 2026, BIP-361 remains a draft without an activation path or broad consensus. Preparing voluntary migration does not mean a decision has been made to retire vulnerable signatures.",
     },
     {
       heading: "What this is",

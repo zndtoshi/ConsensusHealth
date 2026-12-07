@@ -96,6 +96,7 @@ test("topic context content matches the approved copy and stays neutral", () => 
   assert.match(text, /legitimate owners could miss a migration deadline/);
   assert.match(text, /December 7, 2026/);
   assert.match(text, /draft without an activation path or broad consensus/);
+  assert.doesNotMatch(text, /Jameson|Lopp/i);
   assert.doesNotMatch(text, /has already happened/i);
   const hrefs = (p.sources || []).map((s) => s.href);
   assert.deepEqual(hrefs, [
