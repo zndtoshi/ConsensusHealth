@@ -29,8 +29,11 @@ const FRAME = 16;
  * Rev 2 nearest-24 mean 21.4–28.1 (avg ≈ 24.5), worst single 74.5; Rev 1 mean
  * ≈ 33–38 with moved nodes up to ≈ 660 away (fails the mean and locality bounds).
  */
-const DRIFT_NEAREST_MEAN = 30;
-const DRIFT_NEAREST_MAX = 80;
+// Measure excess beyond the intentionally reserved halo gap, so a visual gap
+// increase is not mistaken for unwanted drift. These retain the previous
+// allowances (30 / 80 minus the former 14.6 gap); locality/order limits stay fixed.
+const DRIFT_EXCESS_MEAN = 15.4;
+const DRIFT_EXCESS_MAX = 65.4;
 const findOverlaps = (nodes: N[], sel: N, out: ReturnType<typeof computeSelectionDisplacement<N>>) =>
   findRenderedOverlaps(nodes, sel, OPTS.selectedSide, out).length;
 
@@ -136,26 +139,26 @@ test("round rim: every neighbour EDGE clears the round opening; selected never m
 
 test("opening is round and MODEST: a circle through the avatar's corners plus a small gap", () => {
   const o70 = selectionOpening(70);
-  // Corner distance of a 70px avatar with 14px corners: 21·√2 + 14; gap 0.18·70 + 2.
+  // Corner distance of a 70px avatar with 14px corners: 21·√2 + 14; gap 0.22·70 + 2.
   assert.ok(Math.abs(o70.cornerDistance - (21 * Math.SQRT2 + 14)) < 1e-9);
-  assert.ok(Math.abs(o70.gap - 14.6) < 1e-9);
-  assert.ok(Math.abs(o70.radius - (o70.cornerDistance + 14.6)) < 1e-9);
+  assert.ok(Math.abs(o70.gap - 17.4) < 1e-9);
+  assert.ok(Math.abs(o70.radius - (o70.cornerDistance + 17.4)) < 1e-9);
   // Rev 2 (owner: neighbours drifted far away): smaller than Rev 1's opening
   // (corner distance + 0.30·70 + 1 = 65.7), so less area is evacuated.
-  assert.ok(o70.radius < o70.cornerDistance + 22 - 7);
+  assert.ok(o70.radius < o70.cornerDistance + 22);
 });
 
 test("selection priority: small neighbours move into a large account's reserved space", () => {
   // Tiny selected avatar; a large account to its right keeps follower clearance
   // (12 px) to the small portraits around it; small ones elsewhere sit farther out.
   const sel: N = { handle: "sel", x: 0, y: 0, side: 8 };
-  // Start outside the wider opening (edge at 62, radius 58.3), within its pull
+  // Start outside the wider opening (edge at 64, radius 61.1), within its pull
   // band, to exercise inward movement; keep the same 12 px follower spacing.
-  const big: N = { handle: "big", x: 90, y: 0, side: 56 };
+  const big: N = { handle: "big", x: 92, y: 0, side: 56 };
   const smalls: N[] = [
-    { handle: "s-up", x: 90, y: -28 - 12 - 6, side: 12 }, // above the large one, held off by its spacing
+    { handle: "s-up", x: 92, y: -28 - 12 - 6, side: 12 }, // above the large one, held off by its spacing
     { handle: "s-ul", x: 50, y: -60, side: 12 },
-    // Within the pull band (0.5·side outside the opening, radius 58.3).
+    // Within the pull band (0.5·side outside the opening, radius 61.1).
     { handle: "s-left", x: -90, y: 0, side: 12 },
     { handle: "s-down", x: 0, y: 90, side: 12 },
   ];
@@ -228,11 +231,11 @@ test("owner drift regression: dense tiny selections keep nearest neighbours clos
         .map((p) => p[0]);
       const gaps = nearest.map((n) => {
         const [x, y] = fin(n);
-        return outlineGap(sel, 70, x, y, n.side / 2);
+        return outlineGap(sel, 70, x, y, n.side / 2) - selectionOpening(70).gap;
       });
       const mean = gaps.reduce((a, b) => a + b, 0) / gaps.length;
       means.push(mean);
-      assert.ok(Math.max(...gaps) <= DRIFT_NEAREST_MAX, `seed ${seed} ${sel.handle}: a nearest neighbour ended ${Math.max(...gaps).toFixed(1)} away`);
+      assert.ok(Math.max(...gaps) <= DRIFT_EXCESS_MAX, `seed ${seed} ${sel.handle}: a nearest neighbour ended ${Math.max(...gaps).toFixed(1)} beyond the reserved gap`);
       // Locality: nothing beyond the bounded neighbourhood moves (no push chains).
       const { radius } = selectionOpening(70);
       const reach = radius + 3 * 70 + 2 * maxSide;
@@ -244,7 +247,7 @@ test("owner drift regression: dense tiny selections keep nearest neighbours clos
     }
   }
   const avg = means.reduce((a, b) => a + b, 0) / means.length;
-  assert.ok(avg <= DRIFT_NEAREST_MEAN, `nearest-24 mean gap ${avg.toFixed(1)} (bound ${DRIFT_NEAREST_MEAN})`);
+  assert.ok(avg <= DRIFT_EXCESS_MEAN, `nearest-24 mean excess gap ${avg.toFixed(1)} (bound ${DRIFT_EXCESS_MEAN})`);
 });
 
 

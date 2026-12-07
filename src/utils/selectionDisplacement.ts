@@ -91,7 +91,7 @@ export function selectionHaloParams(selectedSide: number): { half: number; corne
 
 /**
  * Round opening around a selected avatar of `selectedSide`: a circle through the
- * avatar's rounded corners plus a visible gap of 0.18·side + 2, so the
+ * avatar's rounded corners plus a visible gap of 0.22·side + 2, so the
  * breathing space is equally deep in every direction while neighbours stay close
  * (owner, Rev 2: neighbours must not drift far away or leave a large hole).
  */
@@ -100,7 +100,7 @@ export function selectionOpening(selectedSide: number): { radius: number; gap: n
   const half = side / 2;
   const rc = avatarCornerRadius(side);
   const cornerDistance = (half - rc) * Math.SQRT2 + rc;
-  const gap = 0.18 * side + 2;
+  const gap = 0.22 * side + 2;
   return { radius: cornerDistance + gap, gap, cornerDistance };
 }
 

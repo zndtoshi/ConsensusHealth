@@ -166,14 +166,14 @@ function visibleGap(sel: Rect, o: Rect) {
 
 /**
  * Edge distance from the ROUND opening (CH-SELECTION-HALO-PRIORITY): a circle
- * through the selected avatar's rounded corners plus a modest 0.18·side + 2 world
+ * through the selected avatar's rounded corners plus a modest 0.22·side + 2 world
  * px (selectionOpening, Rev 2), to a neighbour rect's nearest edge — screen px.
  */
 function roundGap(sel: Rect, o: Rect) {
   const s = sel.s > 0 ? sel.s : 1;
   const side = sel.w / s;
   const rc = Math.min(14, side * 0.22);
-  const R = ((side / 2 - rc) * Math.SQRT2 + rc + 0.18 * side + 2) * s;
+  const R = ((side / 2 - rc) * Math.SQRT2 + rc + 0.22 * side + 2) * s;
   const sx = sel.x + sel.w / 2, sy = sel.y + sel.w / 2;
   const ox = o.x + o.w / 2, oy = o.y + o.w / 2;
   return Math.hypot(Math.max(Math.abs(ox - sx) - o.w / 2, 0), Math.max(Math.abs(oy - sy) - o.w / 2, 0)) - R;
