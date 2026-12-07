@@ -325,7 +325,20 @@ export async function loadMergedCommunityUsersWithStance(
 
   const loadSeeded = deps.loadSeededAccounts ?? (() => loadSeededAccountsForCommunity());
   const seededRows = await loadSeeded();
-  const seededVisible = filterPrivacySuppressedAccounts(seededRows, privacyKeys);
+  // Explicitly restored identities (moderation_restorations for BIP110) are shown
+  // from their CURRENT database row only: their old seed entry is dropped before
+  // the merge. Every other seed entry is filtered exactly as before.
+  const restored = await loadModerationRestoredIds(pool, proposalId);
+  const restoredHandles = new Set(
+    withExplanations
+      .filter((r) => restored.has(String(r.x_user_id ?? "").trim()))
+      .map((r) => normalizeHandle(r.handle))
+      .filter(Boolean)
+  );
+  const seededVisible = filterPrivacySuppressedAccounts(seededRows, privacyKeys).filter((r) => {
+    const id = String(r.x_user_id ?? "").trim();
+    return !(id && restored.has(id)) && !restoredHandles.has(normalizeHandle(r.handle));
+  });
   const mergedRows = mergeCommunityUsers(seededVisible, withExplanations);
   const withStance = mergedRows
     .filter((r) => hasStanceValue(r.stance))
@@ -335,7 +348,7 @@ export async function loadMergedCommunityUsersWithStance(
       const publicExplanation = toPublicExplanation(explanations.get(xUserId) || null, r.stance);
       return { ...r, stance_explanation: publicExplanation };
     });
-  return filterOutRemovedCommunityUsers(withStance, removed);
+  return filterOutRemovedCommunityUsers(withStance, removed, restored);
 }
 
 export function mapStanceHistoryPublicRow(r: Record<string, unknown>) {

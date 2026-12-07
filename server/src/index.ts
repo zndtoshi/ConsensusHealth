@@ -60,6 +60,7 @@ import {
 } from "./stanceExplanations.js";
 import { createStanceExplanationHandlers } from "./stanceExplanationHandlers.js";
 import { createAdminHandlers } from "./adminStanceHandlers.js";
+import { applyTargetedDataCorrections } from "./dataCorrections.js";
 import { resolveXAccountForAdmin } from "./adminXAccount.js";
 import { downloadAvatarImage, storeAvatarFile } from "./adminAvatarCapture.js";
 import { fetchWithSignal } from "./fetchWithDeadline.js";
@@ -2520,6 +2521,13 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 });
 
 await initDb();
+// One-shot, owner-authorized targeted data corrections (recorded in
+// schema_migrations; never replayed). A failure is logged and retried next boot.
+try {
+  await applyTargetedDataCorrections(pool, { upsertStanceWithHistory });
+} catch (err) {
+  console.error("[data-correction] failed; will retry on next boot", { message: String((err as Error)?.message ?? err) });
+}
 await cleanupExpiredSessions();
 logConfig();
 
