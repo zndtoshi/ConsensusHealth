@@ -38,16 +38,9 @@ for (const width of [320, 390, 1280]) {
     const captions = () => page.evaluate(() => (window as unknown as { __cloudCaptions: Caption[] }).__cloudCaptions);
     await page.goto("/topic/quantum-freeze");
     await expect.poll(async () => (await captions()).map((c) => c.text)).toEqual(names);
-    for (const c of await captions()) {
-      expect(c.font).toContain("12px");
-      expect(c.x).toBeGreaterThanOrEqual(8);
-      expect(c.x + c.width).toBeLessThanOrEqual(width - 8);
-      expect(c.y).toBeGreaterThanOrEqual(8);
-    }
-    expect((await captions()).map((c) => c.color)).toEqual(["#ef4444", "#ffffff", "#22c55e"]);
-    await expect(page.locator(".galaxyHeaderNav__description")).toHaveText("Freeze coins to prevent quantum theft?");
-    await expect(page.locator(".appHeader")).not.toContainText("Never freeze");
-    await page.screenshot({ path: testInfo.outputPath(`cloud-labels-${width}.png`) });
+    // Captions show for their first 4 s only (cloud-title-fade.spec.ts): capture
+    // them, and check zoom readability, inside that window before other checks.
+    const initial = await captions();
     const canvas = page.locator('canvas[style*="touch-action: none"]');
     const box = (await canvas.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -55,6 +48,16 @@ for (const width of [320, 390, 1280]) {
     await expect.poll(async () => (await captions()).length).toBeGreaterThan(0);
     await page.waitForTimeout(500);
     for (const c of await captions()) expect(c.font).toContain("12px");
+    for (const c of initial) {
+      expect(c.font).toContain("12px");
+      expect(c.x).toBeGreaterThanOrEqual(8);
+      expect(c.x + c.width).toBeLessThanOrEqual(width - 8);
+      expect(c.y).toBeGreaterThanOrEqual(8);
+    }
+    expect(initial.map((c) => c.color)).toEqual(["#ef4444", "#ffffff", "#22c55e"]);
+    await expect(page.locator(".galaxyHeaderNav__description")).toHaveText("Freeze coins to prevent quantum theft?");
+    await expect(page.locator(".appHeader")).not.toContainText("Never freeze");
+    await page.screenshot({ path: testInfo.outputPath(`cloud-labels-${width}.png`) });
 
     await page.goto("/bip/110");
     await expect(page.locator(".galaxyHeaderNav__current")).toHaveText("BIP110");

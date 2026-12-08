@@ -92,6 +92,15 @@ import { computeSelectionDisplacement as computeLocalSelectionDisplacement } fro
 import { SelectionTransitions } from "./utils/selectionTransitions";
 import { CLOUD_LABEL_FONT, placeCloudLabels } from "./utils/cloudLabels";
 import {
+  clearAccountCloudTitlesPending,
+  createCloudTitleIntro,
+  readAccountCloudTitlesPending,
+  readAnonCloudTitlesSeen,
+  saveAccountCloudTitlesSeen,
+  writeAccountCloudTitlesPending,
+  writeAnonCloudTitlesSeen,
+} from "./utils/cloudTitleIntro";
+import {
   stanceColor as presentationStanceColor,
   stanceLabel,
   stanceLabels,
@@ -427,6 +436,14 @@ function retireNameTheForkLocation() {
   if (!isNameTheForkPath(String(window.location.pathname || "").toLowerCase())) return false;
   window.history.replaceState(null, "", `/${window.location.search}${window.location.hash}`);
   return true;
+}
+
+function safeLocalStorage() {
+  try {
+    return typeof window !== "undefined" ? window.localStorage : null;
+  } catch {
+    return null;
+  }
 }
 
 function safeSessionStorage() {
@@ -1886,6 +1903,127 @@ export default function App() {
   useEffect(() => {
     rosterPrefetchRef.current.bumpSession();
   }, [sessionIdentityKey]);
+
+  // Once-only cloud captions (cloudTitleIntro.ts). Hidden while the viewer is
+  // unknown; signed-in accounts use their own server-side preference (plus this
+  // tab's not-yet-saved completion), signed-out browsers use local storage.
+  const cloudTitleIntroRef = useRef(null);
+  if (!cloudTitleIntroRef.current) cloudTitleIntroRef.current = createCloudTitleIntro();
+  const cloudTitleWakeRef = useRef(0);
+  const cloudTitlesCompletedAccountsRef = useRef(new Set());
+  /** In-flight account save (timers + request), aborted on identity change/unmount. */
+  const cloudTitlesSaveRef = useRef(null);
+  const meCloudTitlesSeen = me?.authenticated === true && Boolean(me?.cloud_titles_seen);
+  useEffect(() => {
+    const intro = cloudTitleIntroRef.current;
+    const prevIdentity = intro.identity();
+    if (me === null) {
+      intro.configure(null, false);
+    } else if (me?.authenticated) {
+      const id = String(me?.x_user_id || "");
+      const storage = safeLocalStorage();
+      const pending = readAccountCloudTitlesPending(storage, id);
+      if (meCloudTitlesSeen && pending) clearAccountCloudTitlesPending(storage, id);
+      intro.configure(`u:${id}`, meCloudTitlesSeen || pending || cloudTitlesCompletedAccountsRef.current.has(id));
+      // A completion this account saw earlier but the server never confirmed.
+      if (pending && !meCloudTitlesSeen && cloudTitlesSaveRef.current?.identity !== `u:${id}`) {
+        startCloudTitlesSave(`u:${id}`);
+      }
+    } else {
+      intro.configure("anon", readAnonCloudTitlesSeen(safeLocalStorage()));
+    }
+    if (intro.identity() !== prevIdentity && cloudTitlesSaveRef.current?.identity !== intro.identity()) {
+      cloudTitlesSaveRef.current?.controller.abort();
+      cloudTitlesSaveRef.current = null;
+    }
+    invalidatePanLayer();
+    scheduleDraw();
+    // me is represented by sessionIdentityKey + meCloudTitlesSeen.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionIdentityKey, meCloudTitlesSeen]);
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") cloudTitleIntroRef.current.interrupt();
+      else scheduleDraw();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      cloudTitlesSaveRef.current?.controller.abort();
+      cloudTitlesSaveRef.current = null;
+      if (cloudTitleWakeRef.current) clearTimeout(cloudTitleWakeRef.current);
+      cloudTitleWakeRef.current = 0;
+    };
+  }, []);
+
+  // Navigation, Overview or a (re)load takes the captions off screen: restart
+  // their full on-screen duration the next time they are drawn.
+  useEffect(() => {
+    cloudTitleIntroRef.current.interrupt();
+  }, [activeProposalId, showOverview, loading]);
+
+  function onCloudTitlesCompleted(identity) {
+    if (identity === "anon") {
+      writeAnonCloudTitlesSeen(safeLocalStorage());
+      return;
+    }
+    if (!identity || !identity.startsWith("u:")) return;
+    const xUserId = identity.slice(2);
+    if (!xUserId) return;
+    cloudTitlesCompletedAccountsRef.current.add(xUserId);
+    writeAccountCloudTitlesPending(safeLocalStorage(), xUserId);
+    startCloudTitlesSave(identity);
+  }
+
+  function startCloudTitlesSave(identity) {
+    const xUserId = String(identity || "").startsWith("u:") ? identity.slice(2) : "";
+    if (!xUserId) return;
+    cloudTitlesSaveRef.current?.controller.abort();
+    const controller = new AbortController();
+    const entry = { identity, controller };
+    cloudTitlesSaveRef.current = entry;
+    void saveAccountCloudTitlesSeen({
+      xUserId,
+      signal: controller.signal,
+      post: (body, signal) =>
+        fetch(`${API_BASE}/api/me/preferences`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          credentials: "include",
+          body: JSON.stringify(body),
+          signal,
+        }).then((r) => ({ ok: r.ok, status: r.status })),
+    })
+      .then((saved) => {
+        if (saved && !controller.signal.aborted) clearAccountCloudTitlesPending(safeLocalStorage(), xUserId);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (cloudTitlesSaveRef.current === entry) cloudTitlesSaveRef.current = null;
+      });
+  }
+
+  /** Run the caption intro for this frame and keep it redrawing while it needs to. */
+  function stepCloudTitles(eligible) {
+    const intro = cloudTitleIntroRef.current;
+    const wasDone = intro.phase() === "done";
+    const f = intro.frame(performance.now(), eligible, prefersFilterReducedMotion());
+    if (f.completed) onCloudTitlesCompleted(intro.identity());
+    // Cached bitmaps taken while captions were painted must not show them again.
+    if (!wasDone && intro.phase() === "done") invalidatePanLayer();
+    if (cloudTitleWakeRef.current) {
+      clearTimeout(cloudTitleWakeRef.current);
+      cloudTitleWakeRef.current = 0;
+    }
+    if (f.wakeInMs === 0) scheduleDraw();
+    else if (f.wakeInMs != null) {
+      cloudTitleWakeRef.current = window.setTimeout(() => {
+        cloudTitleWakeRef.current = 0;
+        scheduleDraw();
+      }, f.wakeInMs + 16);
+    }
+    return f.alpha;
+  }
   // Unmount: abort and drop every prefetch this App owns (stored or consumed).
   useEffect(() => () => rosterPrefetchRef.current?.dispose(), []);
 
@@ -2041,6 +2179,7 @@ export default function App() {
           );
           return;
         }
+        if (deletedXId) clearAccountCloudTitlesPending(safeLocalStorage(), deletedXId);
         setMe({ authenticated: false });
         noteLocalRosterWrite();
         setAccounts((prev) =>
@@ -6708,11 +6847,15 @@ export default function App() {
     // frame rather than the previous question's avatars under the new header.
     if (!sceneOwnedByActiveQuestion()) {
       clearCanvasBitmap(ctx, canvas);
+      cloudTitleIntroRef.current.suppress();
       return;
     }
 
     const ftDraw = filterTransitionRef.current;
-    if (layoutSettlingRef.current && !ftDraw.allowDrawDuringSettle && !ftDraw.active) return;
+    if (layoutSettlingRef.current && !ftDraw.allowDrawDuringSettle && !ftDraw.active) {
+      cloudTitleIntroRef.current.suppress();
+      return;
+    }
 
     const introEarly = newStancesIntroRef.current;
     const snap = introGraphSnapshotRef.current;
@@ -6725,6 +6868,7 @@ export default function App() {
       ctx.drawImage(snap.canvas, 0, 0, cw, ch);
       drawIntroLandedNodesOnly(ctx);
       drawNewStancesOverlay(cw, ch, dpr);
+      cloudTitleIntroRef.current.suppress();
       return;
     }
 
@@ -6732,8 +6876,11 @@ export default function App() {
     // delta. No node/halo recompute or decorative background dots.
     const panLayer = panLayerRef.current;
     const camUser = camRef.current;
+    // While captions may still be painted (first 4 s + fade), pan with full
+    // draws so the snapshot never carries captions past their timer.
     if (
       cameraInteractingRef.current &&
+      !cloudTitleIntroRef.current.wantsCaptions() &&
       panLayer.valid &&
       !suppressStarfieldRef.current &&
       panLayer.dpr === dpr &&
@@ -6780,7 +6927,10 @@ export default function App() {
     const intro = newStancesIntroRef.current;
     const introActive = Boolean(intro.active);
 
-    if (nodes.length === 0 && !filterTransitionRef.current.exiting.length) return;
+    if (nodes.length === 0 && !filterTransitionRef.current.exiting.length) {
+      cloudTitleIntroRef.current.suppress();
+      return;
+    }
 
     const introShowsWorldNode = (n) => {
       if (!introActive) return true;
@@ -7304,25 +7454,34 @@ export default function App() {
     }
 
     // Coin freeze captions are paint-only, in CSS pixels. They never participate
-    // in the simulation, fitting or selection displacement.
-    if (activeProposalRef.current?.id === "quantum-freeze" && !introActive && !playbackActive) {
-      ctx.save();
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.font = CLOUD_LABEL_FONT;
-      ctx.textAlign = "left";
-      ctx.textBaseline = "top";
-      ctx.globalAlpha = 0.85;
-      const captions = placeCloudLabels(
-        frameAvatars.filter((a) => a.node).map((a) => ({
-          x: a.x, y: a.y, side: a.side, stance: getNodeStance(a.node, labels),
-        })),
-        cw, ch, stanceShortLabels(activeProposalRef.current), (text) => ctx.measureText(text).width
-      );
-      for (const caption of captions) {
-        ctx.fillStyle = presentationStanceColor(activeProposalRef.current, caption.stance, "header");
-        ctx.fillText(caption.text, caption.x, caption.y);
+    // in the simulation, fitting or selection displacement. Shown once per viewer
+    // (4 s on screen, then faded and hidden for good: cloudTitleIntro.ts).
+    if (cloudTitleIntroRef.current.wantsCaptions()) {
+      if (activeProposalRef.current?.id === "quantum-freeze" && !introActive && !playbackActive) {
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.font = CLOUD_LABEL_FONT;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        const captions = placeCloudLabels(
+          frameAvatars.filter((a) => a.node).map((a) => ({
+            x: a.x, y: a.y, side: a.side, stance: getNodeStance(a.node, labels),
+          })),
+          cw, ch, stanceShortLabels(activeProposalRef.current), (text) => ctx.measureText(text).width
+        );
+        const onScreen = captions.length > 0 && document.visibilityState !== "hidden";
+        const alpha = stepCloudTitles(onScreen);
+        if (alpha > 0) {
+          ctx.globalAlpha = 0.85 * alpha;
+          for (const caption of captions) {
+            ctx.fillStyle = presentationStanceColor(activeProposalRef.current, caption.stance, "header");
+            ctx.fillText(caption.text, caption.x, caption.y);
+          }
+        }
+        ctx.restore();
+      } else {
+        stepCloudTitles(false);
       }
-      ctx.restore();
     }
 
     if (playbackActive && pb.currentHandle && (pb.phase === "hold" || pb.phase === "move")) {

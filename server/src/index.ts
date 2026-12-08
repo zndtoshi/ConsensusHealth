@@ -61,6 +61,7 @@ import {
 import { createStanceExplanationHandlers } from "./stanceExplanationHandlers.js";
 import { createAdminHandlers } from "./adminStanceHandlers.js";
 import { applyTargetedDataCorrections } from "./dataCorrections.js";
+import { applyPreferenceUpdate, ensurePreferenceColumns, parsePreferenceUpdate } from "./mePreferences.js";
 import { resolveXAccountForAdmin } from "./adminXAccount.js";
 import { downloadAvatarImage, storeAvatarFile } from "./adminAvatarCapture.js";
 import { fetchWithSignal } from "./fetchWithDeadline.js";
@@ -631,6 +632,7 @@ async function initDb(): Promise<void> {
   await pool.query(`ALTER TABLE community_users ADD COLUMN IF NOT EXISTS bio TEXT;`);
   await pool.query(`ALTER TABLE community_users ADD COLUMN IF NOT EXISTS account_created_at TIMESTAMPTZ;`);
   await pool.query(`ALTER TABLE community_users ADD COLUMN IF NOT EXISTS equal_avatar_size BOOLEAN DEFAULT FALSE;`);
+  await ensurePreferenceColumns(pool);
   // Locally hosted avatar file path (e.g. "/avatars/<x_user_id>-<rev>.jpg").
   // Refreshed with a new path when X reports a different profile image URL:
   // see ensureLocalAvatar in avatarStorage.ts.
@@ -1673,6 +1675,7 @@ app.get("/api/me", async (req, res, next) => {
     // Canonical: proposal tables only (legacy community_users.stance is mirror, not read).
     res.json({
       ...row,
+      cloud_titles_seen: row.cloud_titles_seen_at != null,
       stance: proposal_stances.bip110 ?? null,
       proposal_stances,
       proposal_explanations,
@@ -1690,19 +1693,18 @@ app.post("/api/me/preferences", async (req, res, next) => {
       return;
     }
 
-    const equalAvatarSize = Boolean(req.body?.equal_avatar_size);
-    const result = await pool.query(
-      `
-      UPDATE community_users
-      SET equal_avatar_size = $2,
-          updated_at = NOW()
-      WHERE x_user_id = $1
-      RETURNING x_user_id, equal_avatar_size
-      `,
-      [user.x_user_id, equalAvatarSize]
-    );
-
-    res.json(result.rows[0] || { x_user_id: user.x_user_id, equal_avatar_size: equalAvatarSize });
+    // Partial update: omitted preferences keep their stored values.
+    const parsed = parsePreferenceUpdate(req.body, user.x_user_id);
+    if (!parsed.ok) {
+      res.status(parsed.status).json({ error: parsed.error });
+      return;
+    }
+    const stored = await applyPreferenceUpdate(pool, user.x_user_id, parsed.update);
+    if (!stored) {
+      res.status(404).json({ error: "account_not_found" });
+      return;
+    }
+    res.json(stored);
   } catch (err) {
     next(err);
   }
