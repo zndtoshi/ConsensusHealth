@@ -4,19 +4,28 @@
  * Why: a few CI failures after a (mock) login showed no signed-in UI, and CI kept
  * no trace or screenshot, so the page state at the failure was unknown (full-page
  * loading, in-shell error, signed-out shell, …). This records, for the test's own
- * page only and without extra requests:
- *   - each /api/* and /auth/* response the page already made: method, PATH ONLY
- *     (no query string), status, ms since the test started;
- *   - request failures on those paths (failure text from the browser);
+ * page only and without extra requests, the LIFECYCLE of each /api/* and /auth/*
+ * request the page already makes:
+ *   - start (request), headers (response: status), finished (body complete) and
+ *     failed (recognised browser error code only), each with ms since the test started;
+ *   - every request gets its own sequence number, so concurrent requests to the
+ *     same path stay distinguishable;
+ *   - at failure, a bounded list of requests still pending, with the stage they
+ *     reached (no headers yet, or headers received but body not finished);
  * and, only if the test failed, a snapshot of fixed app-state markers (booleans
- * and the current question title / pathname). No bodies, cookies, tokens,
- * headers, query strings or free page text. Output is bounded and printed once.
+ * and the current question title / pathname). Recorded data: method, PATH ONLY
+ * (no query string), status, timings, browser error codes and fixed booleans. Never
+ * bodies, cookies, tokens, headers, query strings, account ids or page text.
+ * Output is bounded and printed once.
  */
-import type { Page, Request, Response } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
-export type NetEntry = { t: number; m: string; p: string; s: number | string };
+export type NetEvent = "start" | "headers" | "finished" | "failed";
+export type NetEntry = { n: number; t: number; e: NetEvent; m: string; p: string; s?: number | string };
+export type PendingEntry = { n: number; m: string; p: string; startedAt: number; headersAt: number | null; s: number | null };
 
-const MAX_ENTRIES = 40;
+export const MAX_ENTRIES = 60;
+export const MAX_PENDING = 40;
 const TRACKED = /^\/(api|auth)\//;
 
 export function trackedPath(url: string): string | null {
@@ -28,22 +37,86 @@ export function trackedPath(url: string): string | null {
   }
 }
 
-/** Start recording the page's own API/auth responses and failures. */
-export function recordPageNetwork(page: Page, startedAt: number) {
+/**
+ * Browser failure text may embed URLs or other request data, so only a
+ * recognised error code is reported (Chromium net::ERR_*, Firefox NS_ERROR_*,
+ * WebKit's fixed phrases are not recognised); anything else becomes "other".
+ */
+export function browserFailureCode(text: unknown): string {
+  const m = /\b(net::ERR_[A-Z0-9_]{1,60}|NS_ERROR_[A-Z0-9_]{1,60})\b/.exec(String(text ?? ""));
+  return m ? m[1]! : "other";
+}
+
+/** Minimal shapes of the Playwright objects used (so the recorder is testable without a browser). */
+export type RequestLike = { url(): string; method(): string; failure(): { errorText: string } | null };
+export type ResponseLike = { request(): RequestLike; status(): number };
+export type PageEvents = {
+  on(event: "request" | "requestfinished" | "requestfailed", cb: (r: RequestLike) => void): unknown;
+  on(event: "response", cb: (r: ResponseLike) => void): unknown;
+};
+
+export type NetworkRecord = {
+  /** Last MAX_ENTRIES lifecycle events (oldest dropped). */
+  entries: NetEntry[];
+  /** Requests started but neither finished nor failed (bounded; see droppedPending). */
+  pending(): PendingEntry[];
+  /** Pending requests evicted because more than MAX_PENDING were open at once. */
+  droppedPending(): number;
+};
+
+/** Start recording the page's own API/auth request lifecycle. */
+export function recordPageNetwork(page: Page | PageEvents, startedAt: number, now: () => number = Date.now): NetworkRecord {
+  const events = page as PageEvents;
   const entries: NetEntry[] = [];
+  const open = new Map<RequestLike, PendingEntry>();
+  let seq = 0;
+  let dropped = 0;
   const push = (e: NetEntry) => {
     entries.push(e);
     if (entries.length > MAX_ENTRIES) entries.shift();
   };
-  page.on("response", (r: Response) => {
+  const t = () => now() - startedAt;
+
+  events.on("request", (r: RequestLike) => {
     const p = trackedPath(r.url());
-    if (p) push({ t: Date.now() - startedAt, m: r.request().method(), p, s: r.status() });
+    if (!p) return;
+    const entry: PendingEntry = { n: ++seq, m: r.method(), p, startedAt: t(), headersAt: null, s: null };
+    open.set(r, entry);
+    if (open.size > MAX_PENDING) {
+      const oldest = open.keys().next().value as RequestLike;
+      open.delete(oldest);
+      dropped += 1;
+    }
+    push({ n: entry.n, t: entry.startedAt, e: "start", m: entry.m, p });
   });
-  page.on("requestfailed", (r: Request) => {
+  events.on("response", (res: ResponseLike) => {
+    const req = res.request();
+    const p = trackedPath(req.url());
+    if (!p) return;
+    const entry = open.get(req);
+    const status = res.status();
+    if (entry) {
+      entry.headersAt = t();
+      entry.s = status;
+    }
+    push({ n: entry?.n ?? 0, t: t(), e: "headers", m: req.method(), p, s: status });
+  });
+  const settle = (r: RequestLike, e: "finished" | "failed") => {
     const p = trackedPath(r.url());
-    if (p) push({ t: Date.now() - startedAt, m: r.method(), p, s: `failed:${String(r.failure()?.errorText || "unknown").slice(0, 60)}` });
-  });
-  return entries;
+    if (!p) return;
+    const entry = open.get(r);
+    open.delete(r);
+    const s = e === "failed" ? `failed:${browserFailureCode(r.failure()?.errorText)}` : entry?.s ?? undefined;
+    push({ n: entry?.n ?? 0, t: t(), e, m: r.method(), p, ...(s != null ? { s } : {}) });
+  };
+  events.on("requestfinished", (r: RequestLike) => settle(r, "finished"));
+  events.on("requestfailed", (r: RequestLike) => settle(r, "failed"));
+
+  return {
+    entries,
+    pending: () => [...open.values()].sort((a, b) => a.n - b.n),
+    droppedPending: () => dropped,
+  };
 }
 
 export type ObservedState = {
@@ -89,12 +162,24 @@ export async function observeAppState(page: Page): Promise<ObservedState | { una
   }
 }
 
-export function formatFailureDiagnostics(title: string, state: unknown, net: NetEntry[]): string {
+export function formatFailureDiagnostics(
+  title: string,
+  state: unknown,
+  net: NetworkRecord,
+  nowMs: number
+): string {
+  const pending = net.pending();
   const lines = [
     `[e2e failure diagnostics] ${title}`,
     `  observed: ${JSON.stringify(state)}`,
-    `  last ${net.length} api/auth responses (ms, method, path, status):`,
-    ...net.map((e) => `    ${e.t} ${e.m} ${e.p} ${e.s}`),
+    `  last ${net.entries.length} api/auth request events (#seq, ms, event, method, path, status):`,
+    ...net.entries.map((e) => `    #${e.n} ${e.t} ${e.e} ${e.m} ${e.p}${e.s != null ? ` ${e.s}` : ""}`),
+    `  ${pending.length} api/auth request(s) still pending at failure (+${net.droppedPending()} evicted):`,
+    ...pending.map(
+      (p) =>
+        `    #${p.n} ${p.m} ${p.p} started ${p.startedAt} (${Math.max(0, nowMs - p.startedAt)} ms ago), ` +
+        (p.headersAt == null ? "no response headers" : `headers ${p.s} at ${p.headersAt}, body not finished`)
+    ),
   ];
   return lines.join("\n");
 }

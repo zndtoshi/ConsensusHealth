@@ -87,11 +87,17 @@ export const test = base.extend<{ testClientIp: string }>({
   // Failure-only diagnostics for the test's page (see failureDiagnostics.ts):
   // passing tests print nothing; behaviour, timeouts and assertions unchanged.
   page: async ({ page }, use, testInfo) => {
-    const net = recordPageNetwork(page, Date.now());
+    const startedAt = Date.now();
+    const net = recordPageNetwork(page, startedAt);
     await use(page);
     if (testInfo.status !== testInfo.expectedStatus) {
       const state = await observeAppState(page);
-      const report = formatFailureDiagnostics(testInfo.titlePath.slice(1).join(" › "), state, net);
+      const report = formatFailureDiagnostics(
+        testInfo.titlePath.slice(1).join(" › "),
+        state,
+        net,
+        Date.now() - startedAt
+      );
       console.log(report);
       await testInfo.attach("failure-diagnostics", { body: report, contentType: "text/plain" });
     }
