@@ -247,6 +247,19 @@ export async function mockOAuthLogin(
       return (w.__chOauthMsgs || [])[0] || null;
     });
 
+    // The popup has closed and its callback is recorded: retire the one login
+    // interceptor and the opener listeners (on the document that owns them)
+    // now, so nothing of the login flow overlaps the real post-login boot.
+    if (listenersInstalled) {
+      listenersInstalled = false;
+      await cleanupOpenerOauthListeners(page);
+    }
+    if (detachLoginRoute) {
+      const detach = detachLoginRoute;
+      detachLoginRoute = null;
+      await detach();
+    }
+
     if (expectSession) {
       expect(completion?.status).toBe("success");
       await expect
@@ -263,7 +276,9 @@ export async function mockOAuthLogin(
       // Re-enter the requested galaxy from a fully established session. This
       // avoids depending on React refresh timing after the popup closes.
       await page.goto(path);
-      await expect(page.getByText("Consensus Health").first()).toBeVisible({ timeout: 30_000 });
+      // Signed-in shell, not a matching title on the loading or error screen:
+      // the account menu exists only once /api/me says authenticated.
+      await expect(page.getByRole("button", { name: /^Account menu for @/ })).toBeVisible({ timeout: 30_000 });
     } else {
       expect(completion?.status).toBe("error");
       const me = await fetchMe(page);
@@ -272,6 +287,7 @@ export async function mockOAuthLogin(
 
     return { callbackStatus: 200, csp: "", html: "", completion };
   } finally {
+    // Error paths: whatever is still attached is removed (only our own route).
     if (listenersInstalled) {
       await cleanupOpenerOauthListeners(page);
     }
