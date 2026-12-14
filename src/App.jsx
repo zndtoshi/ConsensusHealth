@@ -11,6 +11,15 @@ import {
 } from "./utils/avatarCache";
 import { avatarVariantUrl, hasAvatarThumbs, standInOrder, variantForDevicePx } from "./utils/avatarVariants";
 import {
+  LAYER_MAX_UPSCALE,
+  anchoredPan,
+  fitForInputs,
+  layerCoversViewport,
+  layerTransform,
+  overscanMargin,
+  transformScreenRects,
+} from "./utils/cameraLayer";
+import {
   initPerfDebug,
   isPerfDebugEnabled,
   perfInc,
@@ -53,7 +62,6 @@ import {
   PARTIAL_STANCE_EXPLANATION_STATUS,
 } from "./utils/stanceExplanationErrors";
 import {
-  applySparseFitCap,
   sparseGlowFootprintMultiplier,
   sparseSelectedTargetSide,
 } from "./utils/sparseFitCap";
@@ -191,9 +199,7 @@ import {
 } from "./utils/stanceChoice";
 import {
   defaultUserCamera,
-  fitTranslationForBounds,
   cloudFitViewport,
-  narrowFitTy,
   observeContainerSize,
   sizeFromContainerRect,
 } from "./utils/galaxyViewport";
@@ -484,6 +490,8 @@ const GLOW_CACHE_VERSION = 4;
 const AVATAR_REV = "20260305d";
 /** Quiet time after a wheel/pinch step before larger portrait variants are requested. */
 const ZOOM_VARIANT_QUIET_MS = 180;
+/** During a gesture, newly loaded portraits re-capture the world layer at most this often. */
+const GESTURE_LAYER_REFRESH_MS = 120;
 /** Largest nodes primed at 64 px while the first layout settles (default camera only). */
 const SETTLE_PRIME_COUNT = 24;
 const DATA_REV = "20260305d";
@@ -4263,18 +4271,31 @@ export default function App() {
   // True while the user is actively panning/pinching — skips continuous halo RAF,
   // freezes fit, and enables the fast pan-layer blit path.
   const cameraInteractingRef = useRef(false);
-  // Screen-space snapshot of the graph (no starfield) captured at interaction start.
+  // World-only snapshot (halos, portraits; no screen-space overlay) captured by
+  // the first full draw of a camera gesture, with the view it was drawn at and
+  // its avatar boxes. Pan, wheel and pinch blit it with an anchored transform.
   const panLayerRef = useRef({
     canvas: null,
     valid: false,
-    panX: 0,
-    panY: 0,
-    scaleMul: 1,
+    view: null,
+    avatars: [],
+    margin: 0,
     dpr: 1,
     cw: 0,
     ch: 0,
+    builtAt: 0,
+    // Portraits the capture wanted but could not paint as wanted (canonical
+    // key → URL): only their load/error can change what the layer shows.
+    lacking: new Map(),
+    // Throttled re-capture after a relevant load during a gesture.
+    refreshTimer: 0,
   });
-  const suppressStarfieldRef = useRef(false);
+  /** True while draw() is painting a world-layer capture (records lacking portraits). */
+  const layerCaptureActiveRef = useRef(false);
+  /** True while the fit is held for selection or filter motion (not recomputed per zoom). */
+  const fitHeldForMotionRef = useRef(false);
+  /** True while a wheel zoom (rather than a drag or touch) owns the camera interaction. */
+  const wheelInteractionRef = useRef(false);
   /** Badges painted in the last full frame: [{ node, circle }] in canvas CSS px. */
   const badgeHitsRef = useRef([]);
   /** Normalized handle of the keyboard-focused avatar (drawn focus ring), or null. */
@@ -4289,6 +4310,7 @@ export default function App() {
     scheduleDraw: () => {},
     invalidatePanLayer: () => {},
     noteZoomStep: () => {},
+    fitForCamera: () => ({ scale: 1, tx: 0, ty: 0 }),
   });
 
   const camRef = useRef({ scaleMul: 1, panX: 0, panY: 0 });
@@ -4811,7 +4833,7 @@ export default function App() {
     if (!hooked.has(missingImg)) {
       hooked.add(missingImg);
       missingImg.addEventListener("load", () => {
-        notifyAvatarLoaded();
+        notifyAvatarLoaded(missingImg);
       });
     }
     // Stop old sim
@@ -5853,8 +5875,26 @@ export default function App() {
     appliedFilterSignatureRef.current = sig;
   }
 
-  /** Coalesce avatar load/error paints: mark dirty, redraw at most once per frame. */
-  function notifyAvatarLoaded() {
+  /**
+   * Coalesce avatar load/error paints: mark dirty, redraw at most once per frame.
+   * During a camera gesture the world layer is only re-captured for a portrait
+   * it actually lacked (at most once per GESTURE_LAYER_REFRESH_MS); any other
+   * load cannot change the snapshot, and the settle repaint follows anyway.
+   */
+  function notifyAvatarLoaded(img) {
+    const layer = panLayerRef.current;
+    if (cameraInteractingRef.current && layer.valid) {
+      const key = img?.src ? canonicalAvatarSrc(img.src) : "";
+      if (key && !layer.lacking.has(key)) return;
+      if (layer.refreshTimer) return;
+      const wait = Math.max(0, layer.builtAt + GESTURE_LAYER_REFRESH_MS - performance.now());
+      layer.refreshTimer = setTimeout(() => {
+        layer.refreshTimer = 0;
+        invalidatePanLayer();
+        scheduleDraw();
+      }, wait);
+      return;
+    }
     avatarGraphDirtyRef.current = true;
     if (avatarRedrawScheduledRef.current) return;
     avatarRedrawScheduledRef.current = true;
@@ -5874,43 +5914,39 @@ export default function App() {
     return canvasRectRef.current;
   }
 
-  function buildPanLayer() {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+  /** Paints the world pass with overscan into the gesture layer (see draw). */
+  function captureWorldLayer() {
     const layer = panLayerRef.current;
     layer.valid = false;
     if (!layer.canvas) layer.canvas = document.createElement("canvas");
+    layer.lacking = new Map();
     const dpr = resolveCanvasDpr(window.devicePixelRatio || 1);
-    const cw = Math.max(1, w);
-    const ch = Math.max(1, h);
-    const bw = Math.floor(cw * dpr);
-    const bh = Math.floor(ch * dpr);
-    if (layer.canvas.width !== bw || layer.canvas.height !== bh) {
-      layer.canvas.width = bw;
-      layer.canvas.height = bh;
+    const live = sizeFromContainerRect(canvasRef.current?.parentElement?.getBoundingClientRect());
+    const cw = Math.max(1, live?.w ?? w);
+    const ch = Math.max(1, live?.h ?? h);
+    layerCaptureActiveRef.current = true;
+    try {
+      draw({ canvas: layer.canvas, margin: overscanMargin(cw, ch, dpr) });
+    } finally {
+      layerCaptureActiveRef.current = false;
     }
-    // Paint graph content (no starfield) onto the main canvas, copy into the
-    // pan layer, then restore a full frame with starfield.
-    suppressStarfieldRef.current = true;
-    cameraInteractingRef.current = false; // force full content path
-    draw();
-    const lctx = layer.canvas.getContext("2d");
-    if (lctx) {
-      lctx.setTransform(1, 0, 0, 1, 0, 0);
-      lctx.clearRect(0, 0, bw, bh);
-      lctx.drawImage(canvas, 0, 0);
+    return layer.valid;
+  }
+
+  /**
+   * The automatic fit the next full draw would use for `scaleMul`: recomputed
+   * from the current scene's fit inputs (the sparse cap depends on zoom), or the
+   * held fit during selection / filter motion. Gestures anchor with it.
+   */
+  function fitForCamera(scaleMul) {
+    const frozen = frozenFitRef.current;
+    if (!frozen || !frozen.inputs || frozen.cw !== Math.max(1, w) || frozen.ch !== Math.max(1, h)) {
+      return fitRef.current;
     }
-    suppressStarfieldRef.current = false;
-    layer.panX = camRef.current.panX;
-    layer.panY = camRef.current.panY;
-    layer.scaleMul = camRef.current.scaleMul;
-    layer.dpr = dpr;
-    layer.cw = cw;
-    layer.ch = ch;
-    layer.valid = true;
-    if (isPerfDebugEnabled()) perfInc("worldLayerBuilds");
-    cameraInteractingRef.current = true;
-    draw(); // restore starfield under the current view
+    if (fitHeldForMotionRef.current || frozen.scaleMul === scaleMul) {
+      return { scale: frozen.scale, tx: frozen.tx, ty: frozen.ty };
+    }
+    return fitForInputs(frozen.inputs, scaleMul);
   }
 
   function beginCameraInteraction() {
@@ -5920,12 +5956,22 @@ export default function App() {
     hoverRef.current = null;
     hoverDrawHandleRef.current = null;
     forceClearHoverUi();
-    buildPanLayer();
+    // The next draw captures the world layer (with overscan) at this view.
+    invalidatePanLayer();
+    draw();
   }
 
   function endCameraInteraction() {
+    wheelInteractionRef.current = false;
     if (!cameraInteractingRef.current) return;
     cameraInteractingRef.current = false;
+    const layer = panLayerRef.current;
+    if (layer.refreshTimer) {
+      clearTimeout(layer.refreshTimer);
+      layer.refreshTimer = 0;
+    }
+    // Settle: one complete, sharp repaint at full DPR from live scene data
+    // (it also paints every portrait that loaded during the gesture).
     invalidatePanLayer();
     scheduleDraw();
   }
@@ -5936,6 +5982,7 @@ export default function App() {
     scheduleDraw,
     invalidatePanLayer,
     noteZoomStep,
+    fitForCamera,
     // Stops a running reset animation only; a valid first tap is kept so the
     // second tap of a double tap can still complete the gesture.
     cancelViewReset,
@@ -5997,9 +6044,9 @@ export default function App() {
     const hooked = avatarHookedRef.current;
     if (!hooked.has(img)) {
       hooked.add(img);
-      img.addEventListener("load", () => notifyAvatarLoaded());
-      img.addEventListener("error", () => notifyAvatarLoaded());
-      if (img.complete) notifyAvatarLoaded();
+      img.addEventListener("load", () => notifyAvatarLoaded(img));
+      img.addEventListener("error", () => notifyAvatarLoaded(img));
+      if (img.complete) notifyAvatarLoaded(img);
     }
     return img;
   }
@@ -6029,9 +6076,98 @@ export default function App() {
     if (zoomQuietTimerRef.current) clearTimeout(zoomQuietTimerRef.current);
     zoomQuietTimerRef.current = setTimeout(() => {
       zoomQuietTimerRef.current = 0;
+      // A wheel zoom has no "end" event: quiet ends it (sharp settle repaint).
+      if (wheelInteractionRef.current) {
+        endCameraInteraction();
+        return;
+      }
+      const layer = panLayerRef.current;
+      if (cameraInteractingRef.current && layer.valid) {
+        // Mid-pinch pause: request the variants the snapshot deferred; each one
+        // re-captures the layer when it lands (notifyAvatarLoaded). Discarding
+        // the layer here would re-capture on every slow touch move.
+        for (const wantedUrl of layer.lacking.values()) {
+          if (!loadedGraphAvatar(wantedUrl)) getGraphAvatar(wantedUrl, 20);
+        }
+        return;
+      }
       invalidatePanLayer();
       scheduleDraw();
     }, ZOOM_VARIANT_QUIET_MS + 16);
+  }
+
+  /**
+   * Screen-space layer over the world pass: explanation badges (and their hit
+   * circles), the keyboard focus ring and the once-only cloud captions, all in CSS
+   * px from the frame's avatar boxes. Painted live on every frame — full draws and
+   * gesture blits alike — so they keep their size, placement and hit semantics
+   * while the world layer is scaled.
+   */
+  function paintScreenOverlay(ctx, frameAvatars, { cw, ch, dpr, labels, captionsAllowed }) {
+    {
+      // Explanation badges + keyboard focus ring, in screen px.
+      const placed = placeExplanationBadges(frameAvatars);
+      const hits = [];
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      for (const a of frameAvatars) {
+        const c = placed.get(a.key);
+        if (!c || !a.node) continue;
+        ctx.globalAlpha = a.alpha;
+        paintExplanationBadge(ctx, c);
+        if (a.alpha > 0.5) hits.push({ node: a.node, circle: c });
+      }
+      badgeHitsRef.current = hits;
+      const focusKey = kbFocusHandleRef.current;
+      if (focusKey) {
+        const f = frameAvatars.find((a) => a.key === focusKey && a.node);
+        const onScreen = Boolean(f) && f.x < cw && f.y < ch && f.x + f.side > 0 && f.y + f.side > 0;
+        const hint = kbHintRef.current;
+        if (hint && hint.dataset.offscreen !== (onScreen ? "0" : "1")) hint.dataset.offscreen = onScreen ? "0" : "1";
+        if (f) {
+          const pad = 4;
+          ctx.globalAlpha = 1;
+          ctx.lineWidth = 4;
+          ctx.strokeStyle = "rgba(2,6,23,0.95)";
+          ctx.strokeRect(f.x - pad, f.y - pad, f.side + pad * 2, f.side + pad * 2);
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = "#facc15";
+          ctx.strokeRect(f.x - pad, f.y - pad, f.side + pad * 2, f.side + pad * 2);
+        }
+      }
+      ctx.restore();
+    }
+
+    // Coin freeze captions are paint-only, in CSS pixels. They never participate
+    // in the simulation, fitting or selection displacement. Shown once per viewer
+    // (4 s on screen, then faded and hidden for good: cloudTitleIntro.ts).
+    if (cloudTitleIntroRef.current.wantsCaptions()) {
+      if (activeProposalRef.current?.id === "quantum-freeze" && captionsAllowed) {
+        ctx.save();
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.font = CLOUD_LABEL_FONT;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "top";
+        const captions = placeCloudLabels(
+          frameAvatars.filter((a) => a.node).map((a) => ({
+            x: a.x, y: a.y, side: a.side, stance: getNodeStance(a.node, labels),
+          })),
+          cw, ch, stanceShortLabels(activeProposalRef.current), (text) => ctx.measureText(text).width
+        );
+        const onScreen = captions.length > 0 && document.visibilityState !== "hidden";
+        const alpha = stepCloudTitles(onScreen);
+        if (alpha > 0) {
+          ctx.globalAlpha = 0.85 * alpha;
+          for (const caption of captions) {
+            ctx.fillStyle = presentationStanceColor(activeProposalRef.current, caption.stance, "header");
+            ctx.fillText(caption.text, caption.x, caption.y);
+          }
+        }
+        ctx.restore();
+      } else {
+        stepCloudTitles(false);
+      }
+    }
   }
 
   /** An already-decoded portrait for `url`, without starting a request. */
@@ -6047,6 +6183,25 @@ export default function App() {
    * original and then the `_missing` placeholder are used exactly as before.
    */
   function drawableGraphAvatar(url, devicePx, priority = 20) {
+    const img = pickDrawableGraphAvatar(url, devicePx, priority);
+    const capturing = layerCaptureActiveRef.current;
+    if (capturing && url) {
+      // Record what a world-layer capture lacked: the wanted variant when a
+      // stand-in or nothing was painted, plus the placeholder when blank.
+      const wantedUrl = hasAvatarThumbs(url) ? avatarVariantUrl(url, variantForDevicePx(devicePx)) : url;
+      if (!img || img !== loadedGraphAvatar(wantedUrl)) {
+        const lacking = panLayerRef.current.lacking;
+        lacking.set(canonicalAvatarSrc(wantedUrl), wantedUrl);
+        if (!img) {
+          const missing = `${getBase().replace(/\/$/, "")}/avatars/_missing.svg?v=${AVATAR_REV}`;
+          lacking.set(canonicalAvatarSrc(missing), missing);
+        }
+      }
+    }
+    return img;
+  }
+
+  function pickDrawableGraphAvatar(url, devicePx, priority) {
     if (!hasAvatarThumbs(url)) return drawableAvatar(url);
     const wanted = variantForDevicePx(devicePx);
     if (performance.now() < zoomQuietAtRef.current) {
@@ -6528,8 +6683,8 @@ export default function App() {
       cache.set(key, img);
       if (!hooked.has(img)) {
         hooked.add(img);
-        img.addEventListener("load", () => notifyAvatarLoaded());
-        img.addEventListener("error", () => notifyAvatarLoaded());
+        img.addEventListener("load", () => notifyAvatarLoaded(img));
+        img.addEventListener("error", () => notifyAvatarLoaded(img));
       }
     }
     preloadAvatarUrls(
@@ -6834,34 +6989,55 @@ export default function App() {
     ctx.restore();
   }
 
-  function draw() {
+  /**
+   * Paints the frame. With `capture` ({ canvas, margin }), paints ONLY the world
+   * pass into the gesture layer canvas instead: the viewport plus `margin` CSS px
+   * of overscan on every side, at the current camera, and records the layer. A
+   * capture never touches the main canvas, the view refs or the screen overlay.
+   */
+  function draw(capture = null) {
     drawRef.current = draw;
+    const isCapture = Boolean(capture && capture.canvas);
     const dragFrameStart = cameraInteractingRef.current ? performance.now() : 0;
-    if (isPerfDebugEnabled()) perfInc("drawCalls");
+    if (isPerfDebugEnabled() && !isCapture) perfInc("drawCalls");
 
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+    const mainCanvas = canvasRef.current;
+    if (!mainCanvas) return;
+    const canvas = isCapture ? capture.canvas : mainCanvas;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
     const dpr = resolveCanvasDpr(window.devicePixelRatio || 1);
     // Live wrapper rect is authoritative — never let a stale window fallback
     // leave the bitmap/CSS larger than the mounted graph wrap.
-    const live = sizeFromContainerRect(canvas.parentElement?.getBoundingClientRect());
-    const cw = Math.max(1, live?.w ?? w);
-    const ch = Math.max(1, live?.h ?? h);
+    const live = sizeFromContainerRect(mainCanvas.parentElement?.getBoundingClientRect());
+    const viewCw = Math.max(1, live?.w ?? w);
+    const viewCh = Math.max(1, live?.h ?? h);
+    // Overscan of a capture: the world pass covers [-margin, view + margin].
+    const margin = isCapture ? Math.max(0, capture.margin | 0) : 0;
+    const cw = viewCw + margin * 2;
+    const ch = viewCh + margin * 2;
     // Keep React size in sync when RO/window events miss a layout change.
-    if (live && (live.w !== w || live.h !== h)) applyMeasuredRef.current?.(live);
+    if (!isCapture && live && (live.w !== w || live.h !== h)) applyMeasuredRef.current?.(live);
 
     // Size every full-wrapper canvas before paint/early-return so overlay/intro
     // never keeps the default 300×150 backing store stretched to the viewport.
-    const mainSized = syncWrapperCanvas(canvas, cw, ch, dpr);
-    if (mainSized.changed) {
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      invalidatePanLayer();
+    if (isCapture) {
+      const bw = Math.floor(cw * dpr);
+      const bh = Math.floor(ch * dpr);
+      if (canvas.width !== bw || canvas.height !== bh) {
+        canvas.width = bw;
+        canvas.height = bh;
+      }
+    } else {
+      const mainSized = syncWrapperCanvas(canvas, cw, ch, dpr);
+      if (mainSized.changed) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        invalidatePanLayer();
+      }
+      const introCanvas = introCanvasRef.current;
+      if (introCanvas) syncWrapperCanvas(introCanvas, cw, ch, dpr);
     }
-    const introCanvas = introCanvasRef.current;
-    if (introCanvas) syncWrapperCanvas(introCanvas, cw, ch, dpr);
 
     // Suppress intermediate paints while the layout is settling off the main
     // thread. This prevents avatar `load` events and simulation ticks from
@@ -6899,41 +7075,56 @@ export default function App() {
       return;
     }
 
-    // Fast pan/pinch path: blit a screen-space content snapshot with the pan
-    // delta. No node/halo recompute or decorative background dots.
+    // Fast camera path (pan, wheel, pinch): blit the overscanned world layer
+    // with the anchored transform from the view it was captured at to the
+    // current view, then paint the screen-space overlay live. When the layer is
+    // missing, no longer covers the viewport, or would be scaled up too far to
+    // stay sharp, it is re-captured at the current view first; the scene's
+    // animations (selection, filters, intro, playback) always use full draws.
     const panLayer = panLayerRef.current;
     const camUser = camRef.current;
-    // While captions may still be painted (first 4 s + fade), pan with full
-    // draws so the snapshot never carries captions past their timer.
     if (
+      !isCapture &&
       cameraInteractingRef.current &&
-      !cloudTitleIntroRef.current.wantsCaptions() &&
-      panLayer.valid &&
-      !suppressStarfieldRef.current &&
-      panLayer.dpr === dpr &&
-      panLayer.cw === cw &&
-      panLayer.ch === ch &&
-      panLayer.scaleMul === camUser.scaleMul
+      !historyPlaybackRef.current.active &&
+      !newStancesIntroRef.current.active &&
+      !filterTransitionRef.current.active &&
+      !filterTransitionRef.current.exiting.length &&
+      !selectionFxRef.current.tr?.animating
     ) {
-      clearCanvasBitmap(ctx, canvas);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const dx = camUser.panX - panLayer.panX;
-      const dy = camUser.panY - panLayer.panY;
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.drawImage(panLayer.canvas, dx * dpr, dy * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      // Keep viewRef in sync for hit-testing after drag ends.
-      const fit = fitRef.current;
-      viewRef.current = {
-        scale: fit.scale * camUser.scaleMul,
-        tx: fit.tx + camUser.panX,
-        ty: fit.ty + camUser.panY,
+      const fit = fitForCamera(camUser.scaleMul);
+      const view = { scale: fit.scale * camUser.scaleMul, tx: fit.tx + camUser.panX, ty: fit.ty + camUser.panY };
+      const usableLayer = () => {
+        if (!panLayer.valid || panLayer.dpr !== dpr || panLayer.cw !== cw || panLayer.ch !== ch) return null;
+        const t = layerTransform(panLayer.view, view);
+        return t.r <= LAYER_MAX_UPSCALE && layerCoversViewport(t, cw, ch, panLayer.margin) ? t : null;
       };
-      if (isPerfDebugEnabled()) {
-        perfInc("fastPanDrawCalls");
-        if (dragFrameStart) perfRecordDragFrame(performance.now() - dragFrameStart);
+      let t = usableLayer();
+      if (!t) {
+        invalidatePanLayer();
+        captureWorldLayer();
+        t = usableLayer();
       }
-      return;
+      if (t) {
+        clearCanvasBitmap(ctx, canvas);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.imageSmoothingQuality = "high";
+        const m = panLayer.margin;
+        ctx.drawImage(panLayer.canvas, t.dx - m * t.r, t.dy - m * t.r, (cw + 2 * m) * t.r, (ch + 2 * m) * t.r);
+        fitRef.current = fit;
+        viewRef.current = view;
+        paintScreenOverlay(ctx, transformScreenRects(panLayer.avatars, t), {
+          cw, ch, dpr,
+          labels: labelsRef.current,
+          captionsAllowed: true,
+        });
+        if (isPerfDebugEnabled()) {
+          perfInc("fastPanDrawCalls");
+          if (dragFrameStart) perfRecordDragFrame(performance.now() - dragFrameStart);
+        }
+        return;
+      }
+      // The scene could not be captured (e.g. still settling): draw it fully.
     }
 
     // Full-bitmap clear in device pixels (identity transform). Avoids Chrome
@@ -6942,10 +7133,10 @@ export default function App() {
     clearCanvasBitmap(ctx, canvas);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    if (!suppressStarfieldRef.current && isPerfDebugEnabled()) {
+    if (isPerfDebugEnabled() && !isCapture) {
       perfSetMs("firstBackgroundPaintMs", perfNowSinceNav());
     }
-    if (isPerfDebugEnabled()) perfInc("fullDrawCalls");
+    if (isPerfDebugEnabled()) perfInc(isCapture ? "worldLayerBuilds" : "fullDrawCalls");
 
     const nodes = nodesRef.current || [];
     const qset = filteredHandlesSet;
@@ -6997,16 +7188,27 @@ export default function App() {
     const reuseFit =
       (selectionFxActive ||
         cameraInteractingRef.current ||
-        suppressStarfieldRef.current ||
         filterMotionActive) &&
       frozenFitRef.current &&
       frozenFitRef.current.cw === cw && frozenFitRef.current.ch === ch;
 
+    if (!isCapture) fitHeldForMotionRef.current = Boolean(selectionFxActive || filterMotionActive);
     let fitScale;
     let fitTx;
     let fitTy;
-    if (reuseFit) {
-      ({ scale: fitScale, tx: fitTx, ty: fitTy } = frozenFitRef.current);
+    if (isCapture) {
+      // Same fit the gesture blits with (the enlarged capture size must not refit).
+      ({ scale: fitScale, tx: fitTx, ty: fitTy } = fitForCamera(camRef.current.scaleMul));
+    } else if (reuseFit) {
+      const frozen = frozenFitRef.current;
+      // A camera gesture alone keeps the scene's fit inputs but may change the
+      // zoom (wheel / pinch): use the fit for the current zoom from those inputs.
+      const cameraOnly = !fitHeldForMotionRef.current;
+      if (cameraOnly && frozen.inputs && frozen.scaleMul !== camRef.current.scaleMul) {
+        ({ scale: fitScale, tx: fitTx, ty: fitTy } = fitForInputs(frozen.inputs, camRef.current.scaleMul));
+      } else {
+        ({ scale: fitScale, tx: fitTx, ty: fitTy } = frozen);
+      }
     } else {
       const maxDrawScale = 2;
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -7049,49 +7251,31 @@ export default function App() {
         visibleFitCount += 1;
         if (n.side > maxNodeSide) maxNodeSide = n.side;
       }
-      const userScaleMul = Number(camRef.current?.scaleMul);
-      nextFitScale = applySparseFitCap({
-        fitScale: nextFitScale,
+      // Sparse-scene cap, centring and the phone top-alignment (scale and layout
+      // unchanged) all depend on the user zoom; fitForInputs is the one place
+      // that combines them, so gestures can recompute the fit for a new zoom.
+      const inputs = {
+        minX, minY, maxX, maxY, cw, ch,
+        baseFitScale: nextFitScale,
         maxNodeSide,
-        visibleNodeCount: visibleFitCount,
-        viewportWidth: cw,
-        viewportHeight: ch,
-        userScaleMul: Number.isFinite(userScaleMul) && userScaleMul > 0 ? userScaleMul : 1,
-      });
-      fitScale = nextFitScale;
-      ({ fitTx, fitTy } = fitTranslationForBounds({
-        minX,
-        minY,
-        maxX,
-        maxY,
-        cw,
-        ch: cloudViewport.height,
-        fitScale,
-      }));
-      fitTy += cloudViewport.top;
-      // Phones: a width-limited cloud sits just below the card reserve rather
-      // than centred in a tall empty area (scale and layout unchanged).
-      fitTy = narrowFitTy({
-        minY,
-        maxY,
-        fitScale,
-        centeredTy: fitTy,
+        visibleFitCount,
         viewportTop: cloudViewport.top,
         viewportHeight: cloudViewport.height,
-        width: cw,
         pad,
-      });
-      frozenFitRef.current = { scale: fitScale, tx: fitTx, ty: fitTy, cw, ch };
+      };
+      const userScaleMul = Number(camRef.current?.scaleMul);
+      ({ scale: fitScale, tx: fitTx, ty: fitTy } = fitForInputs(inputs, userScaleMul));
+      frozenFitRef.current = { scale: fitScale, tx: fitTx, ty: fitTy, cw, ch, inputs, scaleMul: userScaleMul };
     }
 
-    fitRef.current = { scale: fitScale, tx: fitTx, ty: fitTy };
+    if (!isCapture) fitRef.current = { scale: fitScale, tx: fitTx, ty: fitTy };
 
     const user = camRef.current;
     const scale = fitScale * user.scaleMul;
-    const tx = fitTx + user.panX;
-    const ty = fitTy + user.panY;
+    const tx = fitTx + user.panX + margin;
+    const ty = fitTy + user.panY + margin;
 
-    viewRef.current = { scale, tx, ty };
+    if (!isCapture) viewRef.current = { scale, tx, ty };
 
     ctx.save();
     ctx.translate(tx, ty);
@@ -7141,7 +7325,8 @@ export default function App() {
       const neutralX = neutralCx * scale + tx;
       const approveX = approveCx * scale + tx;
       const zoneY = zoneCyWorld * scale + ty;
-      const baseRadius = Math.min(cw, ch) * (isFirefoxBrowser ? 0.28 : 0.31);
+      // Viewport size (not the overscanned capture size) so captures match.
+      const baseRadius = Math.min(viewCw, viewCh) * (isFirefoxBrowser ? 0.28 : 0.31);
       const zoneRadius = Math.max(120, Math.min(420, baseRadius));
       const getZone = (key, rgb, alpha) => {
         const cacheKey = `${key}|${Math.round(zoneRadius)}|${alpha}|${glowProfile.id}`;
@@ -7462,70 +7647,21 @@ export default function App() {
 
     ctx.restore();
 
-    {
-      // Explanation badges + keyboard focus ring, in screen px.
-      const placed = placeExplanationBadges(frameAvatars);
-      const hits = [];
-      ctx.save();
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      for (const a of frameAvatars) {
-        const c = placed.get(a.key);
-        if (!c || !a.node) continue;
-        ctx.globalAlpha = a.alpha;
-        paintExplanationBadge(ctx, c);
-        if (a.alpha > 0.5) hits.push({ node: a.node, circle: c });
-      }
-      badgeHitsRef.current = hits;
-      const focusKey = kbFocusHandleRef.current;
-      if (focusKey) {
-        const f = frameAvatars.find((a) => a.key === focusKey && a.node);
-        const onScreen = Boolean(f) && f.x < cw && f.y < ch && f.x + f.side > 0 && f.y + f.side > 0;
-        const hint = kbHintRef.current;
-        if (hint && hint.dataset.offscreen !== (onScreen ? "0" : "1")) hint.dataset.offscreen = onScreen ? "0" : "1";
-        if (f) {
-          const pad = 4;
-          ctx.globalAlpha = 1;
-          ctx.lineWidth = 4;
-          ctx.strokeStyle = "rgba(2,6,23,0.95)";
-          ctx.strokeRect(f.x - pad, f.y - pad, f.side + pad * 2, f.side + pad * 2);
-          ctx.lineWidth = 2;
-          ctx.strokeStyle = "#facc15";
-          ctx.strokeRect(f.x - pad, f.y - pad, f.side + pad * 2, f.side + pad * 2);
-        }
-      }
-      ctx.restore();
+    if (isCapture) {
+      // World layer for camera gestures: record the screen view it was drawn at
+      // (without the overscan offset) and its avatar boxes in screen px.
+      const layer = panLayerRef.current;
+      layer.view = { scale, tx: tx - margin, ty: ty - margin };
+      layer.avatars = frameAvatars.map((a) => ({ ...a, x: a.x - margin, y: a.y - margin }));
+      layer.margin = margin;
+      layer.dpr = dpr;
+      layer.cw = viewCw;
+      layer.ch = viewCh;
+      layer.builtAt = performance.now();
+      layer.valid = true;
+      return;
     }
-
-    // Coin freeze captions are paint-only, in CSS pixels. They never participate
-    // in the simulation, fitting or selection displacement. Shown once per viewer
-    // (4 s on screen, then faded and hidden for good: cloudTitleIntro.ts).
-    if (cloudTitleIntroRef.current.wantsCaptions()) {
-      if (activeProposalRef.current?.id === "quantum-freeze" && !introActive && !playbackActive) {
-        ctx.save();
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        ctx.font = CLOUD_LABEL_FONT;
-        ctx.textAlign = "left";
-        ctx.textBaseline = "top";
-        const captions = placeCloudLabels(
-          frameAvatars.filter((a) => a.node).map((a) => ({
-            x: a.x, y: a.y, side: a.side, stance: getNodeStance(a.node, labels),
-          })),
-          cw, ch, stanceShortLabels(activeProposalRef.current), (text) => ctx.measureText(text).width
-        );
-        const onScreen = captions.length > 0 && document.visibilityState !== "hidden";
-        const alpha = stepCloudTitles(onScreen);
-        if (alpha > 0) {
-          ctx.globalAlpha = 0.85 * alpha;
-          for (const caption of captions) {
-            ctx.fillStyle = presentationStanceColor(activeProposalRef.current, caption.stance, "header");
-            ctx.fillText(caption.text, caption.x, caption.y);
-          }
-        }
-        ctx.restore();
-      } else {
-        stepCloudTitles(false);
-      }
-    }
+    paintScreenOverlay(ctx, frameAvatars, { cw, ch, dpr, labels, captionsAllowed: !introActive && !playbackActive });
 
     if (playbackActive && pb.currentHandle && (pb.phase === "hold" || pb.phase === "move")) {
       const nowOv = performance.now();
@@ -7903,8 +8039,12 @@ export default function App() {
     e.preventDefault();
     cancelViewReset();
     lastPointerTapRef.current = null;
-    // Zoom invalidates the pan-layer blit (scaleMul changes).
-    invalidatePanLayer();
+    // A wheel zoom is a camera interaction: it blits the world layer with an
+    // anchored scale and ends with a sharp settle repaint after a short quiet.
+    if (!cameraInteractingRef.current) {
+      wheelInteractionRef.current = true;
+      beginCameraInteraction();
+    }
     const rect = canvasRectRef.current || e.currentTarget.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
@@ -7915,10 +8055,8 @@ export default function App() {
     const delta = -e.deltaY;
     const zoom = delta > 0 ? 1.08 : 1 / 1.08;
     user.scaleMul = clamp(user.scaleMul * zoom, 0.35, 6);
-    const fit = fitRef.current;
-    const newScale = fit.scale * user.scaleMul;
-    user.panX = mx - fit.tx - wx * newScale;
-    user.panY = my - fit.ty - wy * newScale;
+    // Keep the world point under the cursor fixed, using the fit at the new zoom.
+    Object.assign(user, anchoredPan(fitForCamera(user.scaleMul), user.scaleMul, wx, wy, mx, my));
     camRef.current = user;
     noteZoomStep();
     scheduleDraw();
@@ -8068,8 +8206,6 @@ export default function App() {
         st.startScaleMul = camRef.current.scaleMul;
         st.midWorldX = (midX - v.tx) / v.scale;
         st.midWorldY = (midY - v.ty) / v.scale;
-        // Pinch changes scaleMul — use full draws, not the pan-layer blit.
-        cameraInteractApiRef.current.invalidatePanLayer();
       } else if (touches.length === 1) {
         const t = touches[0];
         st.mode = "pan";
@@ -8089,9 +8225,9 @@ export default function App() {
       st.moved = false;
       beginGesture(e.touches);
       if (e.touches.length >= 2) {
-        // Pinch uses full redraws (scale changes); mark interacting to pause halo RAF.
-        cameraInteractingRef.current = true;
-        cameraInteractApiRef.current.invalidatePanLayer();
+        // Pinch blits the world layer with an anchored scale (captured now if a
+        // one-finger pan has not already started the interaction).
+        cameraInteractApiRef.current.begin();
       }
     }
 
@@ -8104,20 +8240,17 @@ export default function App() {
         const midX = (t0.clientX + t1.clientX) / 2 - rect.left;
         const midY = (t0.clientY + t1.clientY) / 2 - rect.top;
         const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY) || 1;
-        const fit = fitRef.current;
         const nextScaleMul = clamp(st.startScaleMul * (dist / st.startDist), ZOOM_MIN, ZOOM_MAX);
-        const newScale = fit.scale * nextScaleMul;
         // Keep the world point under the initial midpoint locked to the current
         // midpoint → smooth pinch-zoom + two-finger pan in one gesture.
+        const fit = cameraInteractApiRef.current.fitForCamera(nextScaleMul);
         camRef.current = {
           ...camRef.current,
           scaleMul: nextScaleMul,
-          panX: midX - fit.tx - st.midWorldX * newScale,
-          panY: midY - fit.ty - st.midWorldY * newScale,
+          ...anchoredPan(fit, nextScaleMul, st.midWorldX, st.midWorldY, midX, midY),
         };
         st.moved = true;
         cameraInteractApiRef.current.noteZoomStep();
-        cameraInteractApiRef.current.invalidatePanLayer();
         cameraInteractApiRef.current.scheduleDraw();
       } else if (st.mode === "pan" && e.touches.length === 1) {
         const t = e.touches[0];

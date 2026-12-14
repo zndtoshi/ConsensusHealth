@@ -173,10 +173,15 @@ test("App uses mount-aware container observation and resets camera", () => {
   assert.match(appSrc, /setContainerEl/);
   assert.match(appSrc, /containerEl/);
   assert.match(appSrc, /sizeFromContainerRect\(node\.getBoundingClientRect\(\)\)/);
-  assert.match(appSrc, /sizeFromContainerRect\(canvas\.parentElement\?\.getBoundingClientRect\(\)\)/);
+  // draw() sizes from the main canvas's live wrapper (also when capturing a gesture layer).
+  assert.match(appSrc, /sizeFromContainerRect\(mainCanvas\.parentElement\?\.getBoundingClientRect\(\)\)/);
   assert.match(appSrc, /syncWrapperCanvas/);
   assert.match(appSrc, /setCanvasWrapRef/);
-  assert.match(appSrc, /fitTranslationForBounds/);
+  // The draw fit is computed by fitForInputs (cameraLayer.ts), which centres via
+  // fitTranslationForBounds.
+  assert.match(appSrc, /fitForInputs\(inputs, userScaleMul\)/);
+  const layerSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "cameraLayer.ts"), "utf8");
+  assert.match(layerSrc, /fitTranslationForBounds\(/);
   assert.match(appSrc, /defaultUserCamera/);
   assert.match(appSrc, /camRef\.current\s*=\s*defaultUserCamera\(\)/);
   assert.match(appSrc, /frozenFitRef\.current\s*=\s*null/);

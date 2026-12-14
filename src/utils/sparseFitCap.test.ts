@@ -92,7 +92,10 @@ test("sparse selected target stays bounded versus default 70 world units", () =>
 
 test("App draw path applies sparse fit cap and glow footprint", () => {
   const appSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "App.jsx"), "utf8");
-  assert.match(appSrc, /applySparseFitCap/);
+  // The draw fit (and gestures) apply the cap through fitForInputs (cameraLayer.ts).
+  assert.match(appSrc, /fitForInputs\(inputs, userScaleMul\)/);
+  const layerSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "cameraLayer.ts"), "utf8");
+  assert.match(layerSrc, /applySparseFitCap\(\{[\s\S]*userScaleMul: mul/);
   assert.match(appSrc, /userScaleMul/);
   assert.match(appSrc, /sparseSelectedTargetSide/);
   assert.match(appSrc, /sparseGlowFootprintMultiplier/);
