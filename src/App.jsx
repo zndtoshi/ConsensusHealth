@@ -51,6 +51,9 @@ import { resolveCanvasDpr, syncWrapperCanvas } from "./utils/canvasDpr";
 import { createGraphIdleScheduler } from "./utils/graphIdleScheduler";
 import { parseDebugGlowParams, resolveGlowProfile, scaleRgbaAlpha } from "./utils/glowRendering";
 import { fetchCommunityUsersResult } from "./api/community";
+import { applyGalaxyTravelProgress } from "./utils/galaxyTravelStyle";
+import { mergeRoster } from "./utils/rosterMerge";
+import { createEarlyRoster, earlyRosterTarget } from "./utils/earlyRoster";
 import {
   applyManualStanceUpdate,
   isPrivilegedManualEditor,
@@ -179,11 +182,6 @@ import {
   staggerDelayMs,
   transitionTotalDurationMs,
 } from "./utils/filterAvatarTransitions";
-import {
-  coerceXUserIdKey,
-  coerceXUserIdToDigitString,
-  parseJsonPreservingSnowflakeIds,
-} from "./utils/xUserId";
 import { XJoinDateRangeSlider } from "./components/XJoinDateRangeSlider";
 import { CuratedStanceInfo } from "./components/CuratedStanceInfo";
 import { fetchAvatarStanceHistory } from "./api/avatarStanceHistory";
@@ -290,10 +288,6 @@ const ConsensusUniverseChrome = lazy(() =>
   import("./features/consensusUniverse/ConsensusUniverseChrome")
 );
 
-function toInt(v) {
-  const n = Number(String(v ?? "").replace(/,/g, "").trim());
-  return Number.isFinite(n) ? n : 0;
-}
 function clamp(n, a, b) {
   return Math.max(a, Math.min(b, n));
 }
@@ -310,13 +304,6 @@ function followersDisplay(value, known) {
 }
 function safeLower(s) {
   return (s ?? "").toString().toLowerCase();
-}
-
-function normalizeAccountCreatedAt(value) {
-  if (!value) return null;
-  const d = new Date(value);
-  if (!Number.isFinite(d.getTime())) return null;
-  return d.toISOString();
 }
 
 function normalizeHandleToken(s) {
@@ -804,229 +791,41 @@ function missingAvatarSrcUrl() {
 }
 
 
-/** Load canonical seeded accounts + community accounts and merge by handle. */
-async function loadAccounts(proposalId = DEFAULT_PROPOSAL_ID, signal) {
-  const base = getBase();
-  const isBip110 = proposalId === DEFAULT_PROPOSAL_ID;
-  const seededPromise = isBip110
-    ? fetch(`${base}/data/accounts_stanced.json?v=${DATA_REV}`, { signal }).then(async (r) => {
-        if (!r.ok) return [];
-        const text = await r.text();
-        try {
-          const data = parseJsonPreservingSnowflakeIds(text);
-          return Array.isArray(data) ? data : [];
-        } catch {
-          return [];
-        }
-      })
-    : Promise.resolve([]);
-  const communityPromise = fetchCommunityUsersResult({ proposal: proposalId, signal }).catch(() => ({
-    ok: false,
-    users: [],
-  }));
-
-  // Wait for both sources before first paint so the graph does not briefly show
-  // seed-only (~150) accounts and then jump to the full live community set.
-  const [seeded, communityResult] = await Promise.all([seededPromise, communityPromise]);
-  const communityOk = Boolean(communityResult?.ok);
-  const community = Array.isArray(communityResult?.users) ? communityResult.users : [];
-  const isDevRuntime =
-    typeof import.meta !== "undefined" && import.meta.env && !import.meta.env.PROD;
-  const merged = [];
-  const byHandle = new Map();
-  const byXid = new Map();
-  const richestByHandle = new Map();
-
-  const upsert = (raw, source) => {
-    const handleNorm = normalizeHandle(raw?.handle ?? raw?.username ?? raw?.screen_name);
-    const xId =
-      coerceXUserIdToDigitString(raw?.x_user_id ?? raw?.xUserId ?? raw?.id) ??
-      coerceXUserIdKey(raw?.x_user_id ?? raw?.xUserId) ??
-      "";
-    if (!handleNorm && !xId) return;
-
-    const matchedBy = xId && byXid.get(xId) ? "x_user_id" : (handleNorm && byHandle.get(handleNorm) ? "handle" : "new");
-    let rec = (xId && byXid.get(xId)) || (handleNorm && byHandle.get(handleNorm)) || null;
-    if (!rec) {
-      rec = { ...raw };
-      merged.push(rec);
-    }
-
-    if (handleNorm) rec.handle = handleNorm;
-    if (xId) rec.x_user_id = xId;
-
-    const incomingName = String(raw?.name ?? "").trim();
-    if (incomingName) {
-      if (!rec.name || source === "seeded") rec.name = incomingName;
-    }
-    const incomingBio = String(raw?.bio ?? "").trim();
-    if (incomingBio) {
-      const currentBio = String(rec?.bio ?? "").trim();
-      if (!currentBio || source === "community") rec.bio = incomingBio;
-    }
-    const incomingAccountCreatedAt = normalizeAccountCreatedAt(
-      raw?.accountCreatedAt ?? raw?.account_created_at
-    );
-    if (incomingAccountCreatedAt) {
-      const currentAccountCreatedAt = normalizeAccountCreatedAt(
-        rec?.accountCreatedAt ?? rec?.account_created_at
-      );
-      if (!currentAccountCreatedAt || source === "community") {
-        rec.accountCreatedAt = incomingAccountCreatedAt;
-      }
-    }
-
-    // Prefer any non-empty avatar value across known profile fields.
-    const avatarCandidate = firstNonEmptyAvatarField(raw);
-    if (avatarCandidate) {
-      rec.avatar_url = avatarCandidate;
-    } else if (!rec.avatar_url) {
-      const existingCandidate = firstNonEmptyAvatarField(rec);
-      if (existingCandidate) rec.avatar_url = existingCandidate;
-    }
-
-    const incomingPath = String(raw?.avatar_path ?? "").trim();
-    if (incomingPath) {
-      const currentPath = String(rec?.avatar_path ?? "").trim();
-      if (!currentPath || source === "community") rec.avatar_path = incomingPath;
-    }
-
-    const followers = toFiniteNumber(raw?.followers_count);
-    const currentFollowers = toFiniteNumber(rec?.followers_count);
-    if (followers != null) {
-      const safeFollowers = Math.max(0, followers);
-      if (source === "seeded") {
-        rec.followers_count = safeFollowers;
-      } else if (safeFollowers > 0 || currentFollowers == null || currentFollowers <= 0) {
-        // Avoid letting minimal stance rows (0/null followers) clobber richer profile records.
-        rec.followers_count = safeFollowers;
-      }
-    }
-    if (source === "community") rec.stance = normalizedStance(raw?.stance ?? rec?.stance);
-    else if (rec.stance) rec.stance = normalizedStance(rec.stance);
-    if (source === "community") {
-      const hasUserStanceChange = Boolean(raw?.hasUserStanceChange ?? raw?.has_user_stance_change);
-      if (hasUserStanceChange) rec.hasUserStanceChange = true;
-      else if (typeof rec.hasUserStanceChange !== "boolean") rec.hasUserStanceChange = false;
-    }
-
-    if (handleNorm) {
-      const prevRich = richestByHandle.get(handleNorm);
-      const recFollowers = toFiniteNumber(rec?.followers_count) ?? 0;
-      const prevFollowers = toFiniteNumber(prevRich?.followers_count) ?? 0;
-      if (!prevRich || recFollowers > prevFollowers) {
-        richestByHandle.set(handleNorm, {
-          followers_count: recFollowers,
-          avatar_url: firstNonEmptyAvatarField(rec) || rec.avatar_url || null,
-          name: String(rec?.name ?? "").trim() || null,
-        });
-      }
-    }
-
-    if (isDevRuntime && source === "community") {
-      const avatarFields = collectAvatarFieldValues(raw);
-      const resolvedAvatar = firstNonEmptyAvatarField(raw) || firstNonEmptyAvatarField(rec) || "";
-      console.log("[auth-merge]", {
-        x_user_id: xId || null,
-        handle: handleNorm || null,
-        matchedBy,
-        stance: rec.stance || null,
-        avatarFieldsReceived: avatarFields,
-        avatarPersistedForMerge: rec.avatar_url || null,
-        resolvedAvatar,
-      });
-    }
-
-    if (xId) byXid.set(xId, rec);
-    if (handleNorm) byHandle.set(handleNorm, rec);
-  };
-
-  const finalizeMerged = () => {
-    for (const rec of merged) {
-      if (!rec.handle) continue;
-      const handleNorm = normalizeHandle(rec.handle);
-      const rich = richestByHandle.get(handleNorm);
-      const currentFollowers = toFiniteNumber(rec.followers_count);
-      if ((currentFollowers == null || currentFollowers <= 0) && rich?.followers_count > 0) {
-        rec.followers_count = rich.followers_count;
-        if (!rec.avatar_url && rich.avatar_url) rec.avatar_url = rich.avatar_url;
-        if (!rec.name && rich.name) rec.name = rich.name;
-        if (isDevRuntime && rec.stance) {
-          console.log("[auth-merge][repair-backfill]", {
-            handle: handleNorm,
-            restoredFollowers: rich.followers_count,
-            restoredAvatar: Boolean(rich.avatar_url),
-            restoredName: Boolean(rich.name),
-            reason: "Community stance row had missing/zero profile fields",
-          });
-        }
-      }
-      // Keep "unknown" distinct from a reported 0 for display (sizing and the
-      // follower filters keep using the numeric value below, unchanged).
-      rec.followers_known =
-        rec.followers_count != null &&
-        rec.followers_count !== "" &&
-        Number.isFinite(Number(rec.followers_count));
-      if (rec.followers_count == null || !Number.isFinite(Number(rec.followers_count))) {
-        rec.followers_count = 0;
-      } else {
-        rec.followers_count = Math.max(0, toInt(rec.followers_count));
-      }
-      rec.avatar_url = firstNonEmptyAvatarField(rec) || rec.avatar_url || null;
-      rec.bio = String(rec.bio ?? "").trim() || null;
-      rec.accountCreatedAt = normalizeAccountCreatedAt(
-        rec.accountCreatedAt ?? rec.account_created_at
-      );
-      rec.hasUserStanceChange = Boolean(rec.hasUserStanceChange);
-      if (isDevRuntime && rec.stance && !rec.avatar_path && !rec.avatar_url) {
-        console.log("[auth-merge][missing-avatar-after-merge]", {
-          handle: normalizeHandle(rec.handle),
-          x_user_id: String(rec.x_user_id ?? ""),
-          stance: rec.stance,
-          reason: "No avatar field available after merge",
-        });
-      }
-    }
-  };
-
-  // When /api/community succeeds it already merges seed+DB and applies admin removals.
-  // Only use seed rows to enrich existing community records — do not re-add removed users.
-  if (communityOk) {
-    for (const c of Array.isArray(community) ? community : []) upsert(c, "community");
-    for (const a of Array.isArray(seeded) ? seeded : []) {
-      const handleNorm = normalizeHandle(a?.handle ?? a?.username ?? a?.screen_name);
-      const xId =
-        coerceXUserIdToDigitString(a?.x_user_id ?? a?.xUserId ?? a?.id) ??
-        coerceXUserIdKey(a?.x_user_id ?? a?.xUserId) ??
-        "";
-      if ((handleNorm && byHandle.has(handleNorm)) || (xId && byXid.has(xId))) {
-        upsert(a, "seeded");
-      }
-    }
-  } else if (typeof import.meta !== "undefined" && import.meta.env && import.meta.env.PROD) {
-    // Production must not fall back to static seed (bypasses privacy suppressions).
-    const maintenance = new Error("community_unavailable");
-    maintenance.code = "community_unavailable";
-    maintenance.requestId = communityResult?.requestId || null;
-    throw maintenance;
-  } else {
-    // Dev-only fixture fallback when /api/community is unreachable.
-    for (const a of Array.isArray(seeded) ? seeded : []) upsert(a, "seeded");
-    for (const c of Array.isArray(community) ? community : []) upsert(c, "community");
-  }
-  finalizeMerged();
-
-  console.log(
-    "[ConsensusHealth] loaded seeded:",
-    Array.isArray(seeded) ? seeded.length : 0,
-    "community:",
-    Array.isArray(community) ? community.length : 0,
-    "communityOk:",
-    communityOk ? 1 : 0,
-    "merged:",
-    merged.length
+/**
+ * A question's roster: `/api/community` is the authority (it already unions the
+ * BIP110 seed server-side with suppressions, removals and restorations), so
+ * its rows are only normalized (utils/rosterMerge). A failed or denied read
+ * fails closed in every build: no static seed fallback.
+ * Options: `credentials: "omit"` makes a strictly public request; `ifNoneMatch`
+ * validates a copy held in memory (result `notModified` when still current).
+ */
+async function loadRosterResult(proposalId = DEFAULT_PROPOSAL_ID, signal, { credentials, ifNoneMatch } = {}) {
+  const communityResult = await fetchCommunityUsersResult({ proposal: proposalId, signal, credentials, ifNoneMatch }).catch(
+    () => ({ ok: false, users: [] })
   );
-  return merged;
+  if (!communityResult?.ok) {
+    const unavailable = new Error("community_unavailable");
+    unavailable.code = "community_unavailable";
+    unavailable.requestId = communityResult?.requestId || null;
+    throw unavailable;
+  }
+  if (communityResult.notModified) return { notModified: true, accounts: null, etag: communityResult.etag };
+  const isProd = typeof import.meta !== "undefined" && import.meta.env && import.meta.env.PROD;
+  const devLog = isProd ? undefined : (tag, details) => console.log(tag, details);
+  const community = Array.isArray(communityResult.users) ? communityResult.users : [];
+  const accounts = mergeRoster({ community, devLog });
+  return { notModified: false, accounts, etag: communityResult.etag || null };
+}
+
+/**
+ * The address the page was opened at, read before React renders: boot code may
+ * rewrite an unknown or legacy route to `/`, which must not turn it into an
+ * "explicit root" for the early roster.
+ */
+const BOOT_PATHNAME = typeof window !== "undefined" ? window.location.pathname : "/";
+
+async function loadAccounts(proposalId = DEFAULT_PROPOSAL_ID, signal) {
+  return (await loadRosterResult(proposalId, signal)).accounts;
 }
 
 /**
@@ -1160,6 +959,7 @@ export default function App() {
   /** A local roster write or forced reload: no older prefetched roster may be applied. */
   function noteLocalRosterWrite() {
     rosterPrefetchRef.current.bumpWrite();
+    dropEarlyRoster("write");
   }
   const [accounts, setAccounts] = useState([]);
   /** Question the loaded `accounts` belong to (set together with them). */
@@ -1224,6 +1024,17 @@ export default function App() {
     return decision;
   });
   const loginReturnAppliedRef = useRef(bootLoginReturn.applied);
+  /** `/api/me` really answered (not the synthetic anonymous state on error). */
+  const meVerifiedRef = useRef(false);
+  /** The proposal catalog came from the server (not the built-in fallback). */
+  const catalogVerifiedRef = useRef(false);
+  /** This App's early public roster (utils/earlyRoster); aborted on any invalidation. */
+  const earlyRosterRef = useRef(null);
+  function dropEarlyRoster(reason) {
+    const early = earlyRosterRef.current;
+    earlyRosterRef.current = null;
+    early?.discard(reason);
+  }
   const [showOverview, setShowOverview] = useState(() => readShowOverviewFromLocation());
   const [activeProposalId, setActiveProposalId] = useState(() => readProposalIdFromLocation());
 
@@ -1261,7 +1072,11 @@ export default function App() {
     /** @type {{ kind: "overview" } | { kind: "landing" } | { kind: "proposal"; id: string }} */ ({ kind: "landing" })
   );
   const infoPageReturnFocusRef = useRef(/** @type {Element | null} */ (null));
-  const [galaxyTravel, setGalaxyTravel] = useState(null); // { from, to, progress } | null
+  // { from, to } | null — React state only at travel start, swap and end.
+  const [galaxyTravel, setGalaxyTravel] = useState(null);
+  /** Per-frame travel progress (0..1), applied to the overlay element directly. */
+  const travelProgressRef = useRef(0);
+  const travelOverlayElRef = useRef(null);
   const galaxyTravelLockRef = useRef(false);
   const proposalReloadAbortRef = useRef(null);
   const parallaxLayerRef = useRef(null);
@@ -1282,6 +1097,9 @@ export default function App() {
   }
   /** Begin a navigation intent that supersedes any travel in flight. */
   function beginNavigationIntent() {
+    // Any navigation intent (galaxy, Overview, information page, Back/Forward)
+    // retires the boot question's early roster at once.
+    dropEarlyRoster("navigation_intent");
     cancelGalaxyTravel();
     // A view reset belongs to the scene we are leaving (galaxy, Overview or an
     // information page opening/closing): stop it at the intent, not at the swap.
@@ -1592,10 +1410,12 @@ export default function App() {
     try {
       const res = await fetch(`${API_BASE}/api/me`, { credentials: "include" });
       if (!res.ok) {
+        meVerifiedRef.current = false;
         setMe({ authenticated: false });
         return false;
       }
       const data = await res.json();
+      meVerifiedRef.current = true;
       const authenticated = Boolean(data && data.x_user_id);
       setMe(authenticated ? { authenticated: true, ...data } : { authenticated: false });
       setEqualAvatarSizeEnabled(authenticated ? Boolean(data?.equal_avatar_size) : false);
@@ -1612,6 +1432,7 @@ export default function App() {
       }
       return authenticated;
     } catch {
+      meVerifiedRef.current = false;
       setMe({ authenticated: false });
       return false;
     }
@@ -1714,6 +1535,7 @@ export default function App() {
   async function logout() {
     // Identity is changing: no roster prefetched under this session may be used.
     rosterPrefetchRef.current.bumpSession();
+    dropEarlyRoster("logout");
     try {
       await fetch(`${API_BASE}/auth/logout`, {
         method: "POST",
@@ -1822,9 +1644,40 @@ export default function App() {
   }
 
   useEffect(() => {
+    // Overlap the first question's PUBLIC roster with /api/me + catalog. It is
+    // only a candidate, validated with the server once access/identity resolve
+    // (see the roster load effect); unmount aborts it.
+    // The boot address must still be the current one (a route rewritten at boot,
+    // e.g. an unknown path sent to the landing galaxy, never starts one).
+    const target =
+      typeof window === "undefined" || window.location.pathname !== BOOT_PATHNAME
+        ? null
+        : earlyRosterTarget({
+            pathname: BOOT_PATHNAME,
+            overview: readShowOverviewFromLocation(),
+            infoPage: Boolean(parseInfoPagePath(BOOT_PATHNAME)),
+            loginReturn: Boolean(bootLoginReturn.applied || bootLoginReturn.route),
+            catalog: FALLBACK_PROPOSALS,
+          });
+    if (target) {
+      earlyRosterRef.current = createEarlyRoster(target, rosterPrefetchRef.current.generations().write, {
+        loader: async (proposalId, signal) => {
+          const r = await loadRosterResult(proposalId, signal, { credentials: "omit" });
+          return { value: r.accounts, etag: r.etag };
+        },
+      });
+    }
     loadMe();
+    return () => dropEarlyRoster("unmount");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Leaving the boot question (another galaxy, Overview, Back/Forward) before its
+  // first load aborts the early roster at once; coming back later loads fresh.
+  useEffect(() => {
+    const early = earlyRosterRef.current;
+    if (early && (showOverview || activeProposalId !== early.proposalId)) dropEarlyRoster("route");
+  }, [activeProposalId, showOverview]);
 
   // Fast path for popup login completion: the popup notifies us via postMessage
   // and BroadcastChannel. Either one triggers a session-only refresh (no reload).
@@ -1915,6 +1768,12 @@ export default function App() {
   const sessionIdentityKey = me === null ? null : me?.authenticated ? `u:${me?.x_user_id || ""}` : "anon";
   useEffect(() => {
     rosterPrefetchRef.current.bumpSession();
+    // The early roster survives only the first resolution (unknown → known).
+    const early = earlyRosterRef.current;
+    if (early) {
+      early.noteIdentity(sessionIdentityKey);
+      if (!early.isLive()) earlyRosterRef.current = null;
+    }
   }, [sessionIdentityKey]);
 
   // Once-only cloud captions (cloudTitleIntro.ts). Hidden while the viewer is
@@ -2047,6 +1906,10 @@ export default function App() {
    */
   function requestRosterPrefetch(id) {
     const target = String(id || "").trim();
+    // Intent to leave the boot question: its early roster can no longer be used.
+    if (earlyRosterRef.current && target && target !== earlyRosterRef.current.proposalId) {
+      dropEarlyRoster("navigation_intent");
+    }
     if (!target || !proposalAccessReady) return;
     if (!showOverviewRef.current && target === activeProposalIdRef.current) return;
     if (!listEnabledProposals(proposalCatalog).some((p) => p.id === target)) return;
@@ -2298,11 +2161,13 @@ export default function App() {
       try {
         const { items } = await fetchAccessibleProposals({ apiBase: API_BASE });
         if (cancelled) return;
+        catalogVerifiedRef.current = items.length > 0;
         const next = items.length ? items : FALLBACK_PROPOSALS;
         setProposalCatalog(next);
         setProposalCatalogReady(true);
       } catch {
         if (!cancelled) {
+          catalogVerifiedRef.current = false;
           // Every enabled proposal in the fallback catalog is public. Authentication
           // is required only when a user saves a stance on an ongoing proposal.
           setProposalCatalog(FALLBACK_PROPOSALS);
@@ -3877,27 +3742,59 @@ export default function App() {
         }
         const apiStarted = performance.now();
         perfMark("accounts-load-start");
-        // Prefer a valid prefetched roster; otherwise load fresh. A payload that a
-        // local write or session change made obsolete is never applied: it is
-        // refetched, and if that keeps happening the load fails into the normal
-        // error + Retry rather than showing stale data (loadRosterWithPrefetch).
-        // `apply` runs synchronously in the same continuation as the generation
-        // check, so nothing can interleave between validation and setAccounts.
+        const applyRoster = (cleanedAccounts) => {
+          if (dead || controller.signal.aborted) return;
+          const accountsFiltered = cleanedAccounts.filter((r) => (r.handle ?? "").toString().trim().length > 0);
+          perfSetMs("lastApiMs", performance.now() - apiStarted);
+          accountsProposalRef.current = proposalId;
+          setAccountsProposalId(proposalId);
+          setAccounts(accountsFiltered);
+          setLabels({});
+          setHasLoadedOnce(true);
+        };
+        // The early public roster is only a candidate: validate it with ONE
+        // conditional request now that access, identity and ownership are
+        // resolved (304 = still the current representation; 200 = use the new
+        // body). Pending/failed/unvalidatable copies are dropped here, and the
+        // normal load below runs immediately.
+        const early = earlyRosterRef.current;
+        earlyRosterRef.current = null;
+        const candidate = early
+          ? early.takeCandidate({
+              proposalId,
+              meVerified: meVerifiedRef.current,
+              catalogVerified: catalogVerifiedRef.current,
+              catalogEntry: proposalCatalog.find((p) => p.id === proposalId) || null,
+              write: rosterPrefetchRef.current.generations().write,
+            })
+          : null;
+        if (candidate) {
+          const gens = rosterPrefetchRef.current.generations();
+          const intentEpoch = navEpochRef.current.current();
+          let validated = null;
+          try {
+            validated = await loadRosterResult(proposalId, controller.signal, { ifNoneMatch: candidate.etag });
+          } catch {
+            validated = null;
+          }
+          if (dead || controller.signal.aborted) return;
+          // Applied only if no navigation intent, write or identity change
+          // happened while the validation was pending.
+          if (
+            validated &&
+            rosterPrefetchRef.current.sameGenerations(gens) &&
+            navEpochRef.current.isCurrent(intentEpoch)
+          ) {
+            applyRoster(validated.notModified ? candidate.value : validated.accounts);
+            return;
+          }
+        }
         await loadRosterWithPrefetch(
           rosterPrefetchRef.current,
           proposalId,
           loadAccounts,
           controller.signal,
-          (cleanedAccounts) => {
-            if (dead || controller.signal.aborted) return;
-            const accountsFiltered = cleanedAccounts.filter((r) => (r.handle ?? "").toString().trim().length > 0);
-            perfSetMs("lastApiMs", performance.now() - apiStarted);
-            accountsProposalRef.current = proposalId;
-            setAccountsProposalId(proposalId);
-            setAccounts(accountsFiltered);
-            setLabels({});
-            setHasLoadedOnce(true);
-          }
+          applyRoster
         );
       } catch (e) {
         if (!dead && !controller.signal.aborted) {
@@ -3979,7 +3876,8 @@ export default function App() {
     const from = showOverview ? null : activeProposalId;
     const duration = prefersGalaxyReducedMotion ? 280 : 700;
     const t0 = performance.now();
-    setGalaxyTravel({ from, to: target, progress: 0 });
+    travelProgressRef.current = 0;
+    setGalaxyTravel({ from, to: target });
     let midSwapped = false;
     let rafId = 0;
     const tick = (now) => {
@@ -3988,7 +3886,9 @@ export default function App() {
       // route now: a frame that was already queued must not act.
       if (!navEpochRef.current.isCurrent(epoch)) return;
       const p = Math.min(1, (now - t0) / duration);
-      setGalaxyTravel({ from, to: target, progress: p });
+      // Progress drives the overlay's style only: no App render per frame.
+      travelProgressRef.current = p;
+      applyGalaxyTravelProgress(travelOverlayElRef.current, p, prefersGalaxyReducedMotion);
       if (!midSwapped && p >= 0.45) {
         midSwapped = true;
         setShowOverview(false);
@@ -9024,7 +8924,8 @@ export default function App() {
                     onNavigate={travelToGalaxy}
                     reducedMotion={prefersGalaxyReducedMotion}
                     parallaxRef={parallaxLayerRef}
-                    travel={galaxyTravel}
+                    travel={galaxyTravel ? { ...galaxyTravel, progress: travelProgressRef.current } : null}
+                    travelOverlayRef={travelOverlayElRef}
                     fromProposal={getProposalById(galaxyTravel?.from, proposalCatalog)}
                     toProposal={getProposalById(galaxyTravel?.to, proposalCatalog)}
                   />
@@ -9143,7 +9044,8 @@ export default function App() {
                     onOverview={goToOverview}
                     reducedMotion={prefersGalaxyReducedMotion}
                     parallaxRef={parallaxLayerRef}
-                    travel={galaxyTravel}
+                    travel={galaxyTravel ? { ...galaxyTravel, progress: travelProgressRef.current } : null}
+                    travelOverlayRef={travelOverlayElRef}
                     fromProposal={getProposalById(galaxyTravel?.from, proposalCatalog)}
                     toProposal={getProposalById(galaxyTravel?.to, proposalCatalog)}
                   />

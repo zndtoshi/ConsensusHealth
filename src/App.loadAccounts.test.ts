@@ -7,16 +7,13 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const appSrc = readFileSync(join(root, "src", "App.jsx"), "utf8");
 
-test("loadAccounts production path refuses seed fallback when community API fails", () => {
-  assert.match(appSrc, /import\.meta\.env\.PROD/);
+test("roster loads refuse any seed fallback when the community API fails or denies (every build)", () => {
   assert.match(appSrc, /community_unavailable/);
-  assert.match(appSrc, /privacy suppressions|bypasses privacy/i);
-  // Dev fixture path remains for non-PROD.
-  assert.match(appSrc, /Dev-only fixture fallback/);
-  assert.doesNotMatch(
-    appSrc,
-    /else \{\s*for \(const a of Array\.isArray\(seeded\)[\s\S]*?upsert\(a, "seeded"\);[\s\S]*?\}\s*finalizeMerged/
-  );
+  // A failed, denied or speculative read never falls back to the static seed
+  // (it would bypass privacy suppressions and removals) — not even in dev.
+  assert.doesNotMatch(appSrc, /accounts_stanced\.json/);
+  assert.doesNotMatch(appSrc, /Dev-only fixture fallback/);
+  assert.doesNotMatch(appSrc, /seedEnrichment|upsert\(a, "seeded"\)/);
 });
 
 test("maintenance errBox does not render raw err string to users", () => {

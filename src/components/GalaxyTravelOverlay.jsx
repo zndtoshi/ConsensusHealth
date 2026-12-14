@@ -1,7 +1,11 @@
 import React from "react";
+import { galaxyTravelOverlayStyle } from "../utils/galaxyTravelStyle";
 
 /**
- * Full-viewport travel veil during galaxy transitions.
+ * Full-viewport travel veil during galaxy transitions. React renders it at the
+ * travel's start, mid-travel swap and end only; per-frame progress is applied
+ * to the element directly through `elRef` (utils/galaxyTravelStyle), so
+ * the App shell does not re-render every animation frame.
  */
 export function GalaxyTravelOverlay({
   active,
@@ -9,18 +13,18 @@ export function GalaxyTravelOverlay({
   toProposal,
   progress = 0,
   reducedMotion = false,
+  elRef,
 }) {
   if (!active) return null;
-  const p = Math.max(0, Math.min(1, progress));
-  const scale = reducedMotion ? 1 : 1 + p * 0.12;
-  const opacity = reducedMotion ? Math.min(1, p * 2) : 0.25 + p * 0.45;
+  const { opacity, transform } = galaxyTravelOverlayStyle(progress, reducedMotion);
 
   return (
     <div
+      ref={elRef}
       className="galaxyTravelOverlay"
       style={{
         opacity,
-        transform: `scale(${scale})`,
+        transform,
         background: `radial-gradient(ellipse at 50% 45%, ${
           toProposal?.visualTheme?.nebulaFrom || "rgba(30,41,59,0.4)"
         } 0%, ${fromProposal?.visualTheme?.nebulaTo || "rgba(2,6,23,0.85)"} 70%)`,

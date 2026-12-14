@@ -1,3 +1,8 @@
+import {
+  createCommunityRosterHandler,
+  createStanceCsvExportHandler,
+  STANCE_CSV_EXPORTS,
+} from "./communityRosterRoute.js";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -1495,73 +1500,32 @@ app.post(
   }
 );
 
-app.get("/api/community", async (req, res, next) => {
-  try {
-    const user = getSessionUser(req);
-    const access = await resolveProposalAccessAsync(pool, {
-      rawProposal: req.query.proposal ?? req.query.bip,
-      sessionHandle: user?.handle,
-    });
-    if (!access.known) {
-      res.status(400).json({ error: "unknown_proposal" });
-      return;
-    }
-    if (!access.allowed) {
-      res.status(403).json({ error: "forbidden_proposal" });
-      return;
-    }
+app.get(
+  "/api/community",
+  createCommunityRosterHandler({
+    pool,
+    sessionHandle: (req) => getSessionUser(req)?.handle,
+    loadRoster: (proposalId) => loadMergedCommunityUsersWithStance(proposalId),
+    onCounts: (proposalId, count) => {
+      if (process.env.NODE_ENV !== "production") {
+        console.log("[api/community] counts", { proposal_id: proposalId, final_with_stance_count: count });
+      }
+    },
+  })
+);
 
-    const withStance = await loadMergedCommunityUsersWithStance(access.proposalId);
-
-    if (process.env.NODE_ENV !== "production") {
-      console.log("[api/community] counts", {
-        proposal_id: access.proposalId,
-        final_with_stance_count: withStance.length,
-      });
-    }
-
-    // BIP110: keep legacy bare-array response for public clients.
-    if (access.proposalId === BIP110_COMPAT_PROPOSAL_ID) {
-      res.json(withStance);
-      return;
-    }
-    res.json({ proposal_id: access.proposalId, accounts: withStance });
-  } catch (err) {
-    next(err);
-  }
-});
-
-const STANCE_CSV_EXPORT_ROUTES: Array<{ path: string; stance: StanceValue }> = [
-  { path: "/api/stances/export-against.csv", stance: "against" },
-  { path: "/api/stances/export-neutral.csv", stance: "neutral" },
-  { path: "/api/stances/export-approve.csv", stance: "approve" },
-];
-
-for (const route of STANCE_CSV_EXPORT_ROUTES) {
-  app.get(route.path, async (req, res, next) => {
-    try {
-      const user = getSessionUser(req);
-      const access = await resolveProposalAccessAsync(pool, {
-      rawProposal: req.query.proposal ?? req.query.bip,
-      sessionHandle: user?.handle,
-    });
-    if (!access.known) {
-      res.status(400).json({ error: "unknown_proposal" });
-      return;
-    }
-    if (!access.allowed) {
-      res.status(403).json({ error: "forbidden_proposal" });
-      return;
-    }
-      const mergedRows = await loadMergedCommunityUsersWithStance(access.proposalId);
-      const { filename, content } = buildStanceCsvExport(mergedRows, route.stance);
-      res.setHeader("Content-Type", "text/csv; charset=utf-8");
-      res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-      res.send(content);
-    } catch (err) {
-      next(err);
-    }
-  });
+for (const { file, stance } of STANCE_CSV_EXPORTS) {
+  app.get(
+    `/api/stances/${file}`,
+    createStanceCsvExportHandler(
+      {
+        pool,
+        sessionHandle: (req) => getSessionUser(req)?.handle,
+        loadRoster: (proposalId) => loadMergedCommunityUsersWithStance(proposalId),
+      },
+      stance
+    )
+  );
 }
 
 // Serve stored avatars (seed files + downloaded profile images) from the

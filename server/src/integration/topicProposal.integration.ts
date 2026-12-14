@@ -399,3 +399,65 @@ test("integration: topic answers stay isolated across public HTTP surfaces (no s
     await iso.cleanup();
   }
 });
+
+test("integration: production roster + CSV handlers fail closed on runtime policy (alias, admin-only, disabled, no-store)", async () => {
+  clearSeededAccountsCache();
+  const iso = await createIsolatedSchemaPool("rosterpolicy");
+  try {
+    await ensureAccountDeletionSchema(iso.pool);
+    await ensurePrivacySuppressionsTable(iso.pool);
+    const user = uniqueTestId("rpu");
+    await iso.pool.query(`INSERT INTO community_users (x_user_id, handle, followers_count) VALUES ($1, $2, 10)`, [
+      user,
+      `rp_${user.slice(-8)}`,
+    ]);
+    await iso.pool.query(`INSERT INTO user_proposal_stances (x_user_id, proposal_id, stance) VALUES ($1, 'bip54', 'approve')`, [user]);
+    let sessionHandle: string | null = null;
+    const app = express();
+    app.use(
+      "/api",
+      createPrivacyPublicSurfacesRouter({
+        pool: iso.pool,
+        getSessionUser: () => (sessionHandle ? { x_user_id: user, handle: sessionHandle, name: sessionHandle } : null),
+        avatarsDir: "/tmp/avatars-integration",
+        loadSeededAccounts: async () => [],
+        loadExplanations: async () => new Map(),
+        selfStanceUpdatesEnabled: true,
+      })
+    );
+    const paths = [
+      "/api/community?proposal=bip54",
+      "/api/community?bip=54",
+      "/api/stances/export-against.csv?proposal=bip54",
+      "/api/stances/export-neutral.csv?bip=54",
+      "/api/stances/export-approve.csv?proposal=bip54",
+    ];
+    await withServer(app, async (base) => {
+      const statuses = async () => {
+        const out: number[] = [];
+        for (const p of paths) {
+          const res = await fetch(base + p, { headers: { "if-none-match": "*" } });
+          await res.arrayBuffer();
+          assert.equal(res.headers.get("cache-control"), "private, no-store", p);
+          assert.match(res.headers.get("vary") || "", /Cookie/i, p);
+          out.push(res.status);
+        }
+        return out;
+      };
+      await iso.pool.query(`UPDATE proposals SET admin_only = FALSE, enabled = TRUE WHERE id = 'bip54'`);
+      assert.deepEqual(await statuses(), [200, 200, 200, 200, 200]);
+      const csv = await (await fetch(`${base}/api/stances/export-approve.csv?proposal=bip54`)).text();
+      assert.ok(csv.includes(`rp_${user.slice(-8)}`), "authorized CSV has the row");
+      // Becomes admin-only: anonymous and non-admin sessions are denied.
+      await iso.pool.query(`UPDATE proposals SET admin_only = TRUE WHERE id = 'bip54'`);
+      assert.deepEqual(await statuses(), [403, 403, 403, 403, 403]);
+      sessionHandle = "not_an_admin";
+      assert.deepEqual(await statuses(), [403, 403, 403, 403, 403]);
+      // Disabled at runtime: unknown (no roster read, no seed-catalog fallback).
+      await iso.pool.query(`UPDATE proposals SET admin_only = FALSE, enabled = FALSE WHERE id = 'bip54'`);
+      assert.deepEqual(await statuses(), [400, 400, 400, 400, 400]);
+    });
+  } finally {
+    await iso.cleanup();
+  }
+});

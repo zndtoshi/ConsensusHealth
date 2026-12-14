@@ -14,6 +14,7 @@ export default function ConsensusUniverseChrome({
   reducedMotion,
   parallaxRef,
   travel,
+  travelOverlayRef,
   fromProposal,
   toProposal,
 }) {
@@ -41,6 +42,7 @@ export default function ConsensusUniverseChrome({
         toProposal={toProposal}
         progress={travel?.progress || 0}
         reducedMotion={reducedMotion}
+        elRef={travelOverlayRef}
       />
     </>
   );

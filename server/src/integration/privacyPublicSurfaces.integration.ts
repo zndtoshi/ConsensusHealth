@@ -407,10 +407,14 @@ test("integration: privacy deletion via real public HTTP surfaces (community/csv
   }
 });
 
-test("integration: production frontend still refuses seed fallback when community API fails", () => {
+test("integration: frontend refuses any seed fallback when the community API fails or denies (every build)", () => {
   const appSrc = readFileSync(join(ROOT, "src", "App.jsx"), "utf8");
-  assert.match(appSrc, /import\.meta\.env\.PROD/);
-  assert.match(appSrc, /community_unavailable/);
-  assert.match(appSrc, /privacy suppressions|bypasses privacy/i);
-  assert.match(appSrc, /Dev-only fixture fallback/);
+  const mergeSrc = readFileSync(join(ROOT, "src", "utils", "rosterMerge.ts"), "utf8");
+  // A failed/denied roster read always throws community_unavailable (fail closed)…
+  assert.match(appSrc, /if \(!communityResult\?\.ok\) \{[\s\S]{0,200}?community_unavailable[\s\S]{0,200}?throw /);
+  // …and nothing in the client can rebuild membership from the static seed file
+  // (it would bypass privacy suppressions, removals and restorations).
+  assert.doesNotMatch(appSrc, /accounts_stanced\.json/);
+  assert.doesNotMatch(appSrc, /Dev-only fixture fallback|seedEnrichment/);
+  assert.doesNotMatch(mergeSrc, /communityOk/);
 });

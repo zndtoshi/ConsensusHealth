@@ -398,18 +398,33 @@ export async function loadProposalAdminOnlyMap(pool: Pool): Promise<Map<string, 
 
 export async function resolveProposalAccessAsync(
   pool: Pool,
-  opts: { rawProposal: unknown; sessionHandle: unknown }
-): Promise<ProposalAccess & { known: boolean }> {
+  opts: {
+    rawProposal: unknown;
+    sessionHandle: unknown;
+    /**
+     * Roster reads: fail CLOSED. If the database policy cannot be read the result
+     * is `unavailable` (never the seed catalog's view), and a proposal without an
+     * enabled database row is unknown, including the implicit default.
+     */
+    strict?: boolean;
+  }
+): Promise<ProposalAccess & { known: boolean; unavailable?: boolean }> {
   const isAdmin = isPrivilegedManualEditorHandle(opts.sessionHandle);
   let adminOnlyById: Map<string, boolean>;
   try {
     adminOnlyById = await loadProposalAdminOnlyMap(pool);
   } catch {
+    if (opts.strict) {
+      return { proposalId: DEFAULT_PROPOSAL_ID, isAdmin, allowed: false, known: false, unavailable: true };
+    }
     adminOnlyById = new Map(listEnabledProposalSeeds().map((p) => [p.id, p.adminOnly]));
   }
 
   const raw = String(opts.rawProposal ?? "").trim();
   if (!raw) {
+    if (opts.strict && !adminOnlyById.has(DEFAULT_PROPOSAL_ID)) {
+      return { proposalId: DEFAULT_PROPOSAL_ID, isAdmin, allowed: false, known: false };
+    }
     const adminOnly = Boolean(adminOnlyById.get(DEFAULT_PROPOSAL_ID) ?? false);
     return {
       proposalId: DEFAULT_PROPOSAL_ID,

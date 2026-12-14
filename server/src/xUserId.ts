@@ -52,6 +52,20 @@ const KNOWN_ROUNDED_BY_HANDLE = new Map(
 );
 const KNOWN_ROUNDED_ID_SET = new Set(KNOWN_ROUNDED_X_USER_IDS.map((r) => r.roundedId));
 
+/**
+ * True only for a curated (rounded seed id, exact id) pair of the same account.
+ * Two different exact ids can share one IEEE double, so equality after Number()
+ * is never evidence of the same identity.
+ */
+export function isKnownRoundedIdPair(a: unknown, b: unknown): boolean {
+  const x = typeof a === "string" ? a.trim() : "";
+  const y = typeof b === "string" ? b.trim() : "";
+  if (!x || !y || x === y) return false;
+  return KNOWN_ROUNDED_X_USER_IDS.some(
+    (r) => (r.roundedId === x && r.exactId === y) || (r.roundedId === y && r.exactId === x)
+  );
+}
+
 export function normalizeHandle(value: unknown): string | null {
   const h = String(value ?? "")
     .trim()

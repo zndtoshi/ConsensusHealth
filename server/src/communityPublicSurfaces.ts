@@ -3,6 +3,11 @@
  * Extracted so integration tests can mount the same handlers without importing index.ts.
  */
 
+import {
+  createCommunityRosterHandler,
+  createStanceCsvExportHandler,
+  STANCE_CSV_EXPORTS,
+} from "./communityRosterRoute.js";
 import fs from "node:fs";
 import path from "node:path";
 import express, {
@@ -40,6 +45,7 @@ import {
   coerceXUserIdKey,
   coerceXUserIdToDigitString,
   normalizeHandle,
+  isKnownRoundedIdPair,
   parseJsonPreservingSnowflakeIds,
 } from "./xUserId.js";
 import {
@@ -124,6 +130,20 @@ export function mergeCommunityUsers(
   const byHandle = new Map<string, Record<string, unknown>>();
   const byXid = new Map<string, Record<string, unknown>>();
   const merged: Record<string, unknown>[] = [];
+  const dbBacked = new Set<Record<string, unknown>>();
+  // Rows kept apart because the same handle carries two different real ids.
+  const handleConflicts = new Set<string>();
+
+  /**
+   * Two different digit ids name different accounts, except a curated pair of
+   * a rounded seed id and its exact id (xUserId.ts). Never inferred from Number():
+   * distinct exact ids can share one double.
+   */
+  const conflictingIds = (a: string | null, b: string | null): boolean => {
+    if (!a || !b || a === b) return false;
+    if (!/^\d+$/.test(a) || !/^\d+$/.test(b)) return false;
+    return !isKnownRoundedIdPair(a, b);
+  };
 
   const upsert = (raw: Record<string, unknown>, source: "seeded" | "db"): void => {
     const incomingHandle = toNormalizedHandle(raw?.handle ?? raw?.username ?? raw?.screen_name);
@@ -132,14 +152,23 @@ export function mergeCommunityUsers(
       coerceXUserIdKey(raw?.x_user_id ?? raw?.xUserId);
     if (!incomingHandle && !incomingXUserId) return;
 
-    let rec =
-      (incomingXUserId && byXid.get(incomingXUserId)) ||
-      (incomingHandle && byHandle.get(incomingHandle)) ||
-      null;
+    let rec = (incomingXUserId && byXid.get(incomingXUserId)) || null;
+    if (!rec && incomingHandle) {
+      const sameHandle = byHandle.get(incomingHandle) || null;
+      const sameHandleId = sameHandle
+        ? coerceXUserIdToDigitString(sameHandle.x_user_id ?? sameHandle.xUserId) ??
+          coerceXUserIdKey(sameHandle.x_user_id ?? sameHandle.xUserId)
+        : null;
+      // A reassigned handle (different real ids) is a different account: never
+      // let one inherit the other's profile, stance or id.
+      if (sameHandle && conflictingIds(sameHandleId, incomingXUserId)) handleConflicts.add(incomingHandle);
+      else rec = sameHandle;
+    }
     if (!rec) {
       rec = {};
       merged.push(rec);
     }
+    if (source === "db") dbBacked.add(rec);
 
     for (const [key, value] of Object.entries(raw)) {
       const existing = rec[key];
@@ -208,7 +237,17 @@ export function mergeCommunityUsers(
 
   for (const r of seededRows) upsert(r, "seeded");
   for (const r of dbRows) upsert(r, "db");
-  return merged;
+  if (!handleConflicts.size) return merged;
+  // The handle now belongs to the account in the database: a seed-only record
+  // still carrying it (its previous owner) is not shown under it.
+  const liveHandles = new Set(
+    [...dbBacked].map((r) => toNormalizedHandle(r.handle ?? r.username ?? r.screen_name)).filter(Boolean)
+  );
+  return merged.filter((r) => {
+    if (dbBacked.has(r)) return true;
+    const h = toNormalizedHandle(r.handle ?? r.username ?? r.screen_name);
+    return !(h && handleConflicts.has(h) && liveHandles.has(h));
+  });
 }
 
 let seededAccountsCache: Record<string, unknown>[] | null = null;
@@ -531,11 +570,6 @@ export type PrivacyPublicSurfacesDeps = {
   statsReadMiddleware?: RequestHandler;
 };
 
-const STANCE_CSV_EXPORT_ROUTES: Array<{ path: string; stance: StanceValue }> = [
-  { path: "/stances/export-against.csv", stance: "against" },
-  { path: "/stances/export-neutral.csv", stance: "neutral" },
-  { path: "/stances/export-approve.csv", stance: "approve" },
-];
 
 /**
  * Mount production-equivalent privacy-sensitive public surfaces under an Express router
@@ -558,57 +592,15 @@ export function createPrivacyPublicSurfacesRouter(deps: PrivacyPublicSurfacesDep
       loadExplanations: deps.loadExplanations,
     });
 
-  router.get("/community", async (req, res, next) => {
-    try {
-      const user = deps.getSessionUser(req);
-      const access = await resolveProposalAccessAsync(pool, {
-        rawProposal: req.query.proposal ?? req.query.bip,
-        sessionHandle: user?.handle,
-      });
-      if (!access.known) {
-        res.status(400).json({ error: "unknown_proposal" });
-        return;
-      }
-      if (!access.allowed) {
-        res.status(403).json({ error: "forbidden_proposal" });
-        return;
-      }
-      const withStance = await loadMerged(access.proposalId);
-      if (access.proposalId === BIP110_COMPAT_PROPOSAL_ID) {
-        res.json(withStance);
-        return;
-      }
-      res.json({ proposal_id: access.proposalId, accounts: withStance });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  for (const route of STANCE_CSV_EXPORT_ROUTES) {
-    router.get(route.path, async (req, res, next) => {
-      try {
-        const user = deps.getSessionUser(req);
-        const access = await resolveProposalAccessAsync(pool, {
-          rawProposal: req.query.proposal ?? req.query.bip,
-          sessionHandle: user?.handle,
-        });
-        if (!access.known) {
-          res.status(400).json({ error: "unknown_proposal" });
-          return;
-        }
-        if (!access.allowed) {
-          res.status(403).json({ error: "forbidden_proposal" });
-          return;
-        }
-        const mergedRows = await loadMerged(access.proposalId);
-        const { filename, content } = buildStanceCsvExport(mergedRows, route.stance);
-        res.setHeader("Content-Type", "text/csv; charset=utf-8");
-        res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-        res.send(content);
-      } catch (err) {
-        next(err);
-      }
-    });
+  // The production roster and CSV handlers (strict access, no-store), not copies.
+  const rosterDeps = {
+    pool,
+    sessionHandle: (req: Request) => deps.getSessionUser(req)?.handle,
+    loadRoster: (proposalId: ProposalId) => loadMerged(proposalId),
+  };
+  router.get("/community", createCommunityRosterHandler(rosterDeps));
+  for (const { file, stance } of STANCE_CSV_EXPORTS) {
+    router.get(`/stances/${file}`, createStanceCsvExportHandler(rosterDeps, stance));
   }
 
   router.get("/stance-playback-sequence", statsMw, async (req, res, next) => {
