@@ -9,6 +9,7 @@ import {
   preloadAvatarUrls,
   setAvatarLoadConcurrency,
 } from "./utils/avatarCache";
+import { avatarVariantUrl, hasAvatarThumbs, standInOrder, variantForDevicePx } from "./utils/avatarVariants";
 import {
   initPerfDebug,
   isPerfDebugEnabled,
@@ -481,6 +482,10 @@ function getAccountStanceValue(account, labelsMap) {
 const LABELS_STORAGE_KEY = "consensushealth:bip110:labels:v1";
 const GLOW_CACHE_VERSION = 4;
 const AVATAR_REV = "20260305d";
+/** Quiet time after a wheel/pinch step before larger portrait variants are requested. */
+const ZOOM_VARIANT_QUIET_MS = 180;
+/** Largest nodes primed at 64 px while the first layout settles (default camera only). */
+const SETTLE_PRIME_COUNT = 24;
 const DATA_REV = "20260305d";
 const EQUAL_AVATAR_SIDE = 26;
 const API_BASE = ((import.meta.env && import.meta.env.VITE_API_BASE) || "").replace(/\/$/, "");
@@ -4233,21 +4238,14 @@ export default function App() {
     return out;
   }, [visibleAccounts, search, tweetCountByHandle, labels, accountsProposalId, activeProposalId]);
 
-  // Preload avatars once accounts are available. Priority 1: missing placeholder +
-  // largest accounts (likely initially visible). Priority 2: the rest. Bounded
-  // concurrency lives in avatarCache — never await the full set before painting.
+  // Preload the missing-portrait placeholder once accounts are available. The
+  // portraits themselves are requested at graph size by the layout (below) and
+  // by draw() for the viewport — never as a bulk list of original files.
   useEffect(() => {
     if (!visibleAccounts.length) return;
     const baseNoSlash = getBase().replace(/\/$/, "");
     const missingSrc = canonicalAvatarSrc(`${baseNoSlash}/avatars/_missing.svg?v=${AVATAR_REV}`);
     preloadAvatarUrls([missingSrc], { priority: 0 });
-    const ranked = [...visibleAccounts].sort(
-      (a, b) => (Number(b.followers_count) || 0) - (Number(a.followers_count) || 0)
-    );
-    const priority1 = ranked.slice(0, 24).map((a) => resolveAvatarUrlForAccount(a, baseNoSlash, missingSrc));
-    const priority2 = ranked.slice(24).map((a) => resolveAvatarUrlForAccount(a, baseNoSlash, missingSrc));
-    preloadAvatarUrls(priority1, { priority: 10 });
-    preloadAvatarUrls(priority2, { priority: 60 });
   }, [visibleAccounts]);
 
   // Build nodes for simulation
@@ -4290,9 +4288,18 @@ export default function App() {
     end: () => {},
     scheduleDraw: () => {},
     invalidatePanLayer: () => {},
+    noteZoomStep: () => {},
   });
 
   const camRef = useRef({ scaleMul: 1, panX: 0, panY: 0 });
+  const zoomQuietAtRef = useRef(0);
+  const zoomQuietTimerRef = useRef(0);
+  useEffect(
+    () => () => {
+      if (zoomQuietTimerRef.current) clearTimeout(zoomQuietTimerRef.current);
+    },
+    []
+  );
   const fitRef = useRef({ scale: 1, tx: 0, ty: 0 });
   const viewRef = useRef({ scale: 1, tx: 0, ty: 0 });
   const isPanningRef = useRef(false);
@@ -4458,7 +4465,6 @@ export default function App() {
     historyPanel,
     footerInfoOpen,
   ]);
-  const avatarWarnedHandlesRef = useRef(new Set());
   const avatarHookedRef = useRef(new WeakSet());
   const stanceZoneCacheRef = useRef(new Map());
   const clusterHaloCacheRef = useRef(new Map());
@@ -4782,17 +4788,24 @@ export default function App() {
       breathingHaloHandlesRef.current = new Set();
     }
 
-    // Preload avatar images for visible nodes (priority by followers; progressive paint).
-    const cache = avatarCacheRef.current;
-    const warnedHandles = avatarWarnedHandlesRef.current;
+    // Portraits are requested by draw() for the nodes it projects into the live
+    // viewport (plus a small ring), at the size it paints them — not here for the
+    // whole roster on an assumed fit. Only the shared placeholder is primed.
     const hooked = avatarHookedRef.current;
-    const userAgent = typeof navigator !== "undefined" ? navigator.userAgent : "unknown";
-    const urlToHandles = new Map();
-    for (const n of nodes) {
-      if (!n.avatarUrl) continue;
-      const key = canonicalAvatarSrc(n.avatarUrl);
-      if (!urlToHandles.has(key)) urlToHandles.set(key, []);
-      urlToHandles.get(key).push(n.handle);
+    // Exception: with the camera at its default fit the whole scene is the
+    // viewport, so the largest nodes' smallest thumbnails can start while the
+    // layout settles (they also stand in for any larger size draw() wants).
+    // Zoomed or panned (e.g. a filter change mid-zoom): draw() decides alone.
+    const cam = camRef.current;
+    if (cam.scaleMul === 1 && cam.panX === 0 && cam.panY === 0) {
+      [...nodes]
+        .filter((n) => n.avatarUrl)
+        .sort((a, b) => (b.side || 0) - (a.side || 0))
+        .slice(0, SETTLE_PRIME_COUNT)
+        .forEach((n) => {
+          const url = resolveDrawAvatarUrl(n);
+          if (hasAvatarThumbs(url)) getGraphAvatar(avatarVariantUrl(url, 64), 15);
+        });
     }
     const missingImg = getAvatarPrioritized(missingSrc, 0);
     if (!hooked.has(missingImg)) {
@@ -4801,60 +4814,6 @@ export default function App() {
         notifyAvatarLoaded();
       });
     }
-    const rankedNodes = [...nodes].sort((a, b) => (b.followers || 0) - (a.followers || 0));
-    const seenUrl = new Set();
-    rankedNodes.forEach((n, idx) => {
-      if (!n.avatarUrl) return;
-      const key = canonicalAvatarSrc(n.avatarUrl);
-      if (seenUrl.has(key)) return;
-      seenUrl.add(key);
-      const priority = idx < 24 ? 10 : 60;
-      const img = getAvatarPrioritized(key, priority);
-      // Inside a URL's failure window the cache returns a shared sentinel: never
-      // store it under the key (that used to stick as a permanently blank box);
-      // drawableAvatar paints the placeholder and a later draw retries the URL.
-      if (isAvatarSentinel(img)) {
-        cache.delete(key);
-        return;
-      }
-      cache.set(key, img);
-      if (!hooked.has(img)) {
-        hooked.add(img);
-        const handleError = (onErrorFired = true) => {
-          const handles = urlToHandles.get(key) || [];
-          for (const handle of handles) {
-            if (warnedHandles.has(handle)) continue;
-            warnedHandles.add(handle);
-            if (!import.meta.env.PROD) {
-              console.warn("[avatar-load-failed]", {
-                handle,
-                avatarUrl: key,
-                userAgent,
-                onErrorFired,
-                placeholderFallbackUsed: true,
-              });
-            }
-          }
-          // drawableAvatar paints the `_missing` placeholder for a failed URL
-          // (and getGraphAvatar retries it after the failure window), so the
-          // failed element is not replaced here.
-          notifyAvatarLoaded();
-        };
-        img.addEventListener("load", () => {
-          notifyAvatarLoaded();
-        });
-        img.addEventListener("error", () => handleError(true));
-        // A brand-new Image() is `complete` with naturalWidth 0 before `src` is
-        // assigned by the load queue — do not treat that as a failed load.
-        const srcStarted = Boolean(img.getAttribute("data-ch-src") === "1" || img.src);
-        if (srcStarted && img.complete) {
-          if (img.naturalWidth > 0) {
-            notifyAvatarLoaded();
-          } else handleError(false);
-        }
-      }
-    });
-
     // Stop old sim
     if (simRef.current) simRef.current.stop();
 
@@ -5976,6 +5935,7 @@ export default function App() {
     end: endCameraInteraction,
     scheduleDraw,
     invalidatePanLayer,
+    noteZoomStep,
     // Stops a running reset animation only; a valid first tap is kept so the
     // second tap of a double tap can still complete the gesture.
     cancelViewReset,
@@ -6014,7 +5974,7 @@ export default function App() {
     return fallback ? canonicalAvatarSrc(fallback) : missingSrc;
   }
 
-  function getGraphAvatar(url) {
+  function getGraphAvatar(url, priority = 50) {
     const key = canonicalAvatarSrc(String(url ?? "").trim());
     if (!key) return null;
     const cache = avatarCacheRef.current;
@@ -6022,8 +5982,12 @@ export default function App() {
     // Never keep a handle that cannot paint: the failure-window sentinel or an
     // errored element. Ask again (the cache returns the sentinel during the
     // failure window and a fresh load after it), and only cache real elements.
+    if (img && priority < 50 && !img.complete) {
+      // Still queued: let a viewport request move it forward (same element).
+      getAvatarPrioritized(key, priority);
+    }
     if (!img || avatarLoadFailed(img)) {
-      const next = getAvatar(key);
+      const next = getAvatarPrioritized(key, priority);
       if (next !== img) {
         img = next;
         if (isAvatarSentinel(img)) cache.delete(key);
@@ -6053,6 +6017,68 @@ export default function App() {
     const baseNoSlash = getBase().replace(/\/$/, "");
     const placeholder = getGraphAvatar(`${baseNoSlash}/avatars/_missing.svg?v=${AVATAR_REV}`);
     return placeholder && placeholder.complete && placeholder.naturalWidth > 0 ? placeholder : null;
+  }
+
+  /**
+   * Wheel / pinch steps pass through many intermediate sizes; a larger portrait
+   * variant is only requested once zooming has paused briefly (a ready smaller
+   * one stays on screen meanwhile), then one redraw requests what is needed.
+   */
+  function noteZoomStep() {
+    zoomQuietAtRef.current = performance.now() + ZOOM_VARIANT_QUIET_MS;
+    if (zoomQuietTimerRef.current) clearTimeout(zoomQuietTimerRef.current);
+    zoomQuietTimerRef.current = setTimeout(() => {
+      zoomQuietTimerRef.current = 0;
+      invalidatePanLayer();
+      scheduleDraw();
+    }, ZOOM_VARIANT_QUIET_MS + 16);
+  }
+
+  /** An already-decoded portrait for `url`, without starting a request. */
+  function loadedGraphAvatar(url) {
+    const img = avatarCacheRef.current.get(canonicalAvatarSrc(url));
+    return img && img.complete && img.naturalWidth > 0 ? img : null;
+  }
+
+  /**
+   * The image to paint for a portrait drawn `devicePx` device pixels wide: the
+   * smallest thumbnail that covers it (the original above 128 px). While that
+   * variant loads, any already-loaded variant stands in; if it fails, the
+   * original and then the `_missing` placeholder are used exactly as before.
+   */
+  function drawableGraphAvatar(url, devicePx, priority = 20) {
+    if (!hasAvatarThumbs(url)) return drawableAvatar(url);
+    const wanted = variantForDevicePx(devicePx);
+    if (performance.now() < zoomQuietAtRef.current) {
+      // Mid-zoom: keep any portrait already loaded for this node.
+      const ready = loadedGraphAvatar(avatarVariantUrl(url, wanted));
+      if (ready) return ready;
+      for (const v of standInOrder(wanted)) {
+        const standIn = loadedGraphAvatar(avatarVariantUrl(url, v));
+        if (standIn) return standIn;
+      }
+    }
+    const img = getGraphAvatar(avatarVariantUrl(url, wanted), priority);
+    if (img && img.complete && img.naturalWidth > 0) return img;
+    const failed = avatarLoadFailed(img);
+    // A failed thumbnail falls back to the original (then its placeholder).
+    if (failed && wanted !== "original") return drawableAvatar(url);
+    // While the wanted size loads — or if the original itself failed — keep a
+    // portrait that is already on screen rather than blanking it.
+    for (const v of standInOrder(wanted)) {
+      const standIn = loadedGraphAvatar(avatarVariantUrl(url, v));
+      if (standIn) return standIn;
+    }
+    return failed ? drawableAvatar(url) : null;
+  }
+
+  /** Start (low priority) the portrait a node just outside the viewport will need. */
+  function prefetchGraphAvatar(url, devicePx) {
+    if (!url || performance.now() < zoomQuietAtRef.current) return;
+    const wanted = variantForDevicePx(devicePx);
+    const target = wanted === "original" ? url : avatarVariantUrl(url, wanted);
+    if (loadedGraphAvatar(target)) return;
+    getGraphAvatar(target, 40);
   }
 
   function getNewStancesStagingView() {
@@ -6760,6 +6786,7 @@ export default function App() {
       const drawX = n.x - drawHalf;
       const drawY = n.y - drawHalf;
       const drawSide = n.side;
+      const devicePx = drawSide * scale * resolveCanvasDpr(window.devicePixelRatio || 1);
       const r = radius(drawSide);
       const stance = getNodeStance(n, labels);
       const aura = stanceColor(stance, activeProposalRef.current);
@@ -6770,7 +6797,7 @@ export default function App() {
             ? "rgba(40,45,55,0.16)"
             : "rgba(70,75,85,0.16)";
       const baseStroke = aura ? aura.replace(/[\d.]+\)$/, "0.72)") : "rgba(120,130,150,0.72)";
-      const img = drawableAvatar(resolveDrawAvatarUrl(n));
+      const img = drawableGraphAvatar(resolveDrawAvatarUrl(n), devicePx);
       if (img?.complete && img.naturalWidth > 0) {
         ctx.save();
         ctx.beginPath();
@@ -7249,7 +7276,7 @@ export default function App() {
         }
       }
 
-      const img = drawableAvatar(resolveDrawAvatarUrl(n));
+      const img = drawableGraphAvatar(resolveDrawAvatarUrl(n), drawSide * scale * dpr);
       if (img && img.complete && img.naturalWidth > 0) {
         if (isPerfDebugEnabled()) {
           perfSetMs("firstAvatarPaintMs", perfNowSinceNav());
@@ -7358,6 +7385,20 @@ export default function App() {
         sy - halfPx <= ch + cullMargin
       );
     };
+    // A small ring beyond the viewport whose portraits are fetched (not drawn), so
+    // a short pan reveals loaded portraits rather than empty boxes.
+    const prefetchMargin = Math.round(Math.max(cw, ch) * 0.15);
+    const isNearViewport = (n) => {
+      const halfPx = (n.side * scale) / 2;
+      const sx = n.x * scale + tx;
+      const sy = n.y * scale + ty;
+      return (
+        sx + halfPx >= -prefetchMargin &&
+        sx - halfPx <= cw + prefetchMargin &&
+        sy + halfPx >= -prefetchMargin &&
+        sy - halfPx <= ch + prefetchMargin
+      );
+    };
     const selFx = selectionFxRef.current;
     const adminSelFxOn = selFx.handle != null;
     // Previously selected avatars still shrinking back after a switch/deselect.
@@ -7378,6 +7419,8 @@ export default function App() {
         if (isVisible(n, hoverScale)) hovered.push(n);
       } else if (isVisible(n, 1)) {
         base.push(n);
+      } else if (isNearViewport(n)) {
+        prefetchGraphAvatar(resolveDrawAvatarUrl(n), n.side * scale * dpr);
       }
     }
     for (const n of base) drawNode(n, 1, false);
@@ -7877,6 +7920,7 @@ export default function App() {
     user.panX = mx - fit.tx - wx * newScale;
     user.panY = my - fit.ty - wy * newScale;
     camRef.current = user;
+    noteZoomStep();
     scheduleDraw();
   }
 
@@ -8072,6 +8116,7 @@ export default function App() {
           panY: midY - fit.ty - st.midWorldY * newScale,
         };
         st.moved = true;
+        cameraInteractApiRef.current.noteZoomStep();
         cameraInteractApiRef.current.invalidatePanLayer();
         cameraInteractApiRef.current.scheduleDraw();
       } else if (st.mode === "pan" && e.touches.length === 1) {

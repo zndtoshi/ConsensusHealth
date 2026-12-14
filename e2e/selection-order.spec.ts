@@ -39,7 +39,8 @@ async function instrument(page: Page) {
         const dpr = this.canvas.width / rect.width;
         w.__cam = [t.a, t.d, t.e, t.f];
         w.__items.push({
-          src: v[0].currentSrc || v[0].src,
+          // One identity per portrait: a 64/128 px graph thumbnail is the same file.
+          src: (v[0].currentSrc || v[0].src).replace(/\/avatar-thumbs\/\d+\//, "/avatars/"),
           x: rect.left + (v[1] * t.a + t.e) / dpr,
           y: rect.top + (v[2] * t.d + t.f) / dpr,
           w: (v[3] * t.a) / dpr,

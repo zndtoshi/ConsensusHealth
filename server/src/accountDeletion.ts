@@ -184,6 +184,8 @@ export type AccountDeletionHandlerDeps = {
   invalidateStatsCache: () => void;
   clearSessionCookie: (res: Response) => void;
   deleteAccount?: typeof deleteAuthenticatedAccount;
+  /** Best-effort cleanup of derived files (e.g. graph thumbnails) for the removed avatar path. */
+  onAvatarFileRemoved?: (avatarPath: string) => Promise<void>;
 };
 
 export function createAccountDeletionHandler(deps: AccountDeletionHandlerDeps) {
@@ -216,6 +218,9 @@ export function createAccountDeletionHandler(deps: AccountDeletionHandlerDeps) {
         sessionUser: { x_user_id: user.x_user_id, handle: sessionHandle },
         avatarsDir: deps.avatarsDir,
       });
+      if (result.deleted && result.avatar_path && deps.onAvatarFileRemoved) {
+        await deps.onAvatarFileRemoved(result.avatar_path).catch(() => {});
+      }
 
       deps.clearSessionCookie(res);
       deps.invalidateStatsCache();

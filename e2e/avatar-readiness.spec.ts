@@ -9,6 +9,8 @@
  *   the failure window (mobile URL-bar resize), shows the existing `_missing`
  *   placeholder — never an indefinitely blank box (reproduced before the fix:
  *   151 nodes, 141 images painted, 10 blank boxes after idle and after a tap).
+ * Graph portraits may arrive as 64/128 px thumbnails (`/avatar-thumbs/<size>/<file>`);
+ * every delivery is identified by its source file (`/avatars/<file>`).
  * Uses the shared page fixture (failure diagnostics apply). Real API + built dist
  * + disposable Postgres; the BIP448 roster is a controlled route of real seed
  * portraits (unique paths).
@@ -46,7 +48,7 @@ async function probe(page: Page) {
     };
     (P as unknown as { drawImage: unknown }).drawImage = function (this: CanvasRenderingContext2D, ...a: unknown[]) {
       if (cur && isMain(this.canvas) && a[0] instanceof HTMLImageElement && a.length === 5) {
-        const p = new URL(a[0].src).pathname;
+        const p = new URL(a[0].src).pathname.replace(/^\/avatar-thumbs\/\d+\//, "/avatars/");
         cur.srcs.push(p);
         // Controlled BIP448 portraits ever painted under another title.
         if (cur.h !== "BIP448" && p.startsWith("/avatars/") && (window as unknown as { __roster?: Set<string> }).__roster?.has(p)) {
@@ -58,6 +60,11 @@ async function probe(page: Page) {
   });
 }
 const last = (page: Page) => page.evaluate(() => (window as unknown as { __last: { h: string; srcs: string[] } }).__last);
+/** Source-file identity of a portrait delivery (original or graph thumbnail). */
+const portraitId = (url: string) => new URL(url).pathname.replace(/^\/avatar-thumbs\/\d+\//, "/avatars/");
+/** Original files and their graph thumbnails (never the `_missing` placeholder). */
+const PORTRAIT_ROUTE = /\/(?:avatars|avatar-thumbs\/\d+)\/(?!_missing)/;
+
 const foreign = (page: Page) => page.evaluate(() => (window as unknown as { __foreign: string[] }).__foreign.slice());
 
 type Account = { x_user_id: string; handle: string; avatar_path: string };
@@ -89,7 +96,7 @@ function trackAvatarResponses(page: Page, only?: readonly string[]) {
   const done = new Set<string>();
   const allowed = only ? new Set(only) : null;
   page.on("requestfinished", (r) => {
-    const p = new URL(r.url()).pathname;
+    const p = portraitId(r.url());
     if (!p.startsWith("/avatars/") || p.includes("_missing")) return;
     if (allowed && !allowed.has(p)) return;
     done.add(p);
@@ -99,7 +106,7 @@ function trackAvatarResponses(page: Page, only?: readonly string[]) {
 
 async function delayAvatars(page: Page, minMs: number, spreadMs: number) {
   let seq = 0;
-  await page.route(/\/avatars\/(?!_missing)/, async (r) => {
+  await page.route(PORTRAIT_ROUTE, async (r) => {
     await new Promise((x) => setTimeout(x, minMs + ((seq++ * 7919) % spreadMs)));
     await r.fallback();
   });
@@ -187,11 +194,16 @@ test("a failed portrait shows the placeholder, also after a rebuild inside the f
   test.setTimeout(120_000);
   const { unique } = await controlledRoster(page);
   const failOnce = new Set(unique.slice(40, 50));
+  // Each delivery URL of these portraits (thumbnail sizes and the original file)
+  // fails once, so the portrait itself fails; `failed` holds portrait identities.
+  const failedUrls = new Set<string>();
   const failed = new Set<string>();
-  await page.route(/\/avatars\/(?!_missing)/, async (r) => {
-    const p = new URL(r.request().url()).pathname;
-    if (failOnce.has(p) && !failed.has(p)) {
-      failed.add(p);
+  await page.route(PORTRAIT_ROUTE, async (r) => {
+    const url = new URL(r.request().url()).pathname;
+    const p = portraitId(r.request().url());
+    if (failOnce.has(p) && !failedUrls.has(url)) {
+      failedUrls.add(url);
+      if (url.startsWith("/avatars/")) failed.add(p);
       return r.abort("connectionreset");
     }
     await new Promise((x) => setTimeout(x, 100));

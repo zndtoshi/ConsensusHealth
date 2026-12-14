@@ -42,7 +42,8 @@ async function instrument(page: Page) {
           w: (v[3] * t.a) / dpr,
           s: t.a / dpr,
           stance: null,
-          src: (v[0].currentSrc || v[0].src).replace(/^https?:\/\/[^/]+/, ""),
+          // One identity per portrait: a 64/128 px graph thumbnail is the same file.
+          src: (v[0].currentSrc || v[0].src).replace(/^https?:\/\/[^/]+/, "").replace(/\/avatar-thumbs\/\d+\//, "/avatars/"),
         };
         w.__cur.push(rect);
         w.__pending = rect;

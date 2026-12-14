@@ -101,6 +101,11 @@ import { reconcileOauthCommunityUser } from "./oauthAccountReconcile.js";
 import { renderAuthPopupPage } from "./oauthPopupPage.js";
 export { renderAuthPopupPage } from "./oauthPopupPage.js";
 import { createAccountDeletionHandler } from "./accountDeletion.js";
+import {
+  createAvatarThumbnails,
+  defaultThumbCacheDir,
+  thumbSourceNameFromPublicPath,
+} from "./avatarThumbnails.js";
 import { ensurePrivacySuppressionsTable } from "./privacySuppressions.js";
 import { createHealthRouter } from "./healthRoutes.js";
 import { queryConsensusOverview } from "./consensusOverview.js";
@@ -246,9 +251,21 @@ const AVATARS_DIR = resolveAvatarsDir({
   distPath: DIST_PATH,
   cwd: process.cwd(),
 });
+// Graph thumbnails of the files `/avatars/` serves, looked up in the same roots
+// and order as that static route (runtime directory first, then the built seed
+// files when the server serves dist/).
+const avatarThumbnails = createAvatarThumbnails({
+  sourceRoots: [AVATARS_DIR, ...(IS_PROD || E2E_SERVE_DIST ? [path.join(DIST_PATH, "avatars")] : [])],
+  cacheDir: defaultThumbCacheDir(AVATARS_DIR),
+});
 // One-time permanent avatar provisioner (used by login/stance hooks + backfill).
 const ensureLocalAvatar = createEnsureLocalAvatar(
-  createNodeAvatarDeps({ pool, avatarsDir: AVATARS_DIR, isAllowedHost: isAllowedAvatarHost })
+  createNodeAvatarDeps({
+    pool,
+    avatarsDir: AVATARS_DIR,
+    isAllowedHost: isAllowedAvatarHost,
+    onFileRemoved: (filename) => avatarThumbnails.removeFor(filename),
+  })
 );
 
 const allowedOrigins = buildCorsOriginAllowlist(process.env, { isProd: IS_PROD });
@@ -1562,6 +1579,13 @@ app.use(
   })
 );
 
+// Fixed sizes of a bare filename only (no URL input). Not under /api, so a
+// graph's burst of thumbnail requests does not consume the general API quota;
+// cold generation is bounded globally inside avatarThumbnails.
+app.get("/avatar-thumbs/:size/:file", (req, res, next) => {
+  avatarThumbnails.handle(req, res).catch(next);
+});
+
 app.get(
   "/api/avatar-proxy",
   createAvatarProxyRateLimiter({ getClientIpKey: rateLimitClientIp }),
@@ -1720,6 +1744,10 @@ app.post(
     pool,
     getSessionUser,
     avatarsDir: AVATARS_DIR,
+    onAvatarFileRemoved: async (avatarPath) => {
+      const name = thumbSourceNameFromPublicPath(avatarPath);
+      if (name) await avatarThumbnails.removeFor(name);
+    },
     invalidateStatsCache,
     clearSessionCookie: (res) => {
       res.clearCookie("consensushealth_session", { path: "/" });

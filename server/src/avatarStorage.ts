@@ -266,6 +266,8 @@ export function createNodeAvatarDeps(opts: {
   isAllowedHost: (hostname: string) => boolean;
   timeoutMs?: number;
   logger?: AvatarStorageLogger;
+  /** Called with the bare filename after a replaced avatar file is removed. */
+  onFileRemoved?: (filename: string) => Promise<void> | void;
 }): AvatarStorageDeps {
   const { pool, avatarsDir } = opts;
   const timeoutMs = opts.timeoutMs ?? AVATAR_FETCH_TIMEOUT_MS;
@@ -366,6 +368,7 @@ export function createNodeAvatarDeps(opts: {
       const fsPath = toLocalFsPath(publicPath);
       if (!fsPath) return;
       await fs.promises.rm(fsPath, { force: true }).catch(() => {});
+      await Promise.resolve(opts.onFileRemoved?.(path.basename(fsPath))).catch(() => {});
     },
     logger: opts.logger,
   };

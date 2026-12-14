@@ -133,7 +133,8 @@ async function instrument(page: Page) {
         const dpr = this.canvas.width / r.width;
         w.__cur.img += 1;
         const u = (src as HTMLImageElement).currentSrc || (src as HTMLImageElement).src;
-        w.__cur.srcSet.add(u.replace(/^https?:\/\/[^/]+/, ""));
+        // One identity per portrait: a 64/128 px graph thumbnail is the same file.
+        w.__cur.srcSet.add(u.replace(/^https?:\/\/[^/]+/, "").replace(/\/avatar-thumbs\/\d+\//, "/avatars/"));
         w.__cur.rects.push({ x: r.left + (v[1] * t.a + t.e) / dpr, y: r.top + (v[2] * t.d + t.f) / dpr, w: (v[3] * t.a) / dpr });
       }
       return out;
