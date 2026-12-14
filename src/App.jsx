@@ -51,6 +51,7 @@ import { resolveCanvasDpr, syncWrapperCanvas } from "./utils/canvasDpr";
 import { createGraphIdleScheduler } from "./utils/graphIdleScheduler";
 import { parseDebugGlowParams, resolveGlowProfile, scaleRgbaAlpha } from "./utils/glowRendering";
 import { fetchCommunityUsersResult } from "./api/community";
+import { scheduleYieldedTask } from "./utils/yieldedTask";
 import { applyGalaxyTravelProgress } from "./utils/galaxyTravelStyle";
 import { mergeRoster } from "./utils/rosterMerge";
 import { createEarlyRoster, earlyRosterTarget } from "./utils/earlyRoster";
@@ -4233,6 +4234,19 @@ export default function App() {
   // during this window so avatars do NOT visibly fly in — they appear once, settled.
   const layoutSettlingRef = useRef(false);
   const settleRafRef = useRef(0);
+  /** Cold first-visit settle runs as yielded tasks (utils/yieldedTask). */
+  const settleTaskRef = useRef(null);
+  /** Stop any settle step still queued, whichever scheduler queued it. */
+  function cancelSettleStep() {
+    if (settleRafRef.current) {
+      cancelAnimationFrame(settleRafRef.current);
+      settleRafRef.current = 0;
+    }
+    if (settleTaskRef.current) {
+      settleTaskRef.current.cancel();
+      settleTaskRef.current = null;
+    }
+  }
   /** Filter enter/exit transition engine (imperative; no per-avatar React state). */
   const filterTransitionRef = useRef({
     active: false,
@@ -4743,10 +4757,7 @@ export default function App() {
     // avatars into a screen-filling grid (uniform size, per-stance columns). The
     // starfield background, fit, and zoom/pan pipeline are all preserved by draw().
     if (equalAvatarSizeEnabled) {
-      if (settleRafRef.current) {
-        cancelAnimationFrame(settleRafRef.current);
-        settleRafRef.current = 0;
-      }
+      cancelSettleStep();
       layoutSettlingRef.current = false;
       simRef.current = null;
       regionRef.current = layoutEqualSizeGrid(nodes, labelsRef.current, w, h);
@@ -4844,10 +4855,7 @@ export default function App() {
 
     // Cancel any settle still in flight from a previous effect run so we never
     // have two simulations driving the same nodes at once.
-    if (settleRafRef.current) {
-      cancelAnimationFrame(settleRafRef.current);
-      settleRafRef.current = 0;
-    }
+    cancelSettleStep();
 
     if (cacheHit) {
       // Previously settled positions restored from cache: paint the final layout
@@ -4898,14 +4906,23 @@ export default function App() {
 
     const TOTAL_TICKS = runFilterTransition ? 90 : 180;
     let ticksDone = 0;
+    // The cold settle paints nothing until done, so it need not wait for frames:
+    // yielded tasks (input and rendering still run between chunks) finish it
+    // sooner. Filter transitions animate and keep frame-paced chunks.
+    const scheduleChunk = (fn) => {
+      if (runFilterTransition) settleRafRef.current = requestAnimationFrame(fn);
+      else settleTaskRef.current = scheduleYieldedTask(fn);
+    };
     const settleChunk = () => {
-      const budgetEnd = performance.now() + 8; // ~8ms/frame keeps the UI responsive
+      settleRafRef.current = 0;
+      settleTaskRef.current = null;
+      const budgetEnd = performance.now() + 8; // ~8ms per chunk keeps the UI responsive
       while (ticksDone < TOTAL_TICKS && performance.now() < budgetEnd) {
         sim.tick();
         ticksDone++;
       }
       if (ticksDone < TOTAL_TICKS) {
-        settleRafRef.current = requestAnimationFrame(settleChunk);
+        scheduleChunk(settleChunk);
         if (runFilterTransition) scheduleDraw();
         return;
       }
@@ -4926,13 +4943,10 @@ export default function App() {
         tryStartNewStancesIntro();
       }
     };
-    settleRafRef.current = requestAnimationFrame(settleChunk);
+    scheduleChunk(settleChunk);
 
     return () => {
-      if (settleRafRef.current) {
-        cancelAnimationFrame(settleRafRef.current);
-        settleRafRef.current = 0;
-      }
+      cancelSettleStep();
       layoutSettlingRef.current = false;
       sim.stop();
     };
@@ -5000,10 +5014,7 @@ export default function App() {
 
     // Reflow after a stance change across animation frames (no fly-in: drawing is
     // suppressed until the reflow settles, then painted once).
-    if (settleRafRef.current) {
-      cancelAnimationFrame(settleRafRef.current);
-      settleRafRef.current = 0;
-    }
+    cancelSettleStep();
     sim.alpha(0.8);
     layoutSettlingRef.current = true;
     const TOTAL_TICKS = 90;
@@ -5027,10 +5038,7 @@ export default function App() {
     settleRafRef.current = requestAnimationFrame(settleChunk);
 
     return () => {
-      if (settleRafRef.current) {
-        cancelAnimationFrame(settleRafRef.current);
-        settleRafRef.current = 0;
-      }
+      cancelSettleStep();
       layoutSettlingRef.current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -5109,7 +5117,7 @@ export default function App() {
     return () => {
       if (zoomCueRafRef.current) cancelAnimationFrame(zoomCueRafRef.current);
       if (drawRafRef.current) cancelAnimationFrame(drawRafRef.current);
-      if (settleRafRef.current) cancelAnimationFrame(settleRafRef.current);
+      cancelSettleStep();
       if (intro?.rafId) cancelAnimationFrame(intro.rafId);
       if (intro) {
         intro.rafId = 0;
