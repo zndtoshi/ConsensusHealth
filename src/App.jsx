@@ -52,6 +52,7 @@ import { createGraphIdleScheduler } from "./utils/graphIdleScheduler";
 import { parseDebugGlowParams, resolveGlowProfile, scaleRgbaAlpha } from "./utils/glowRendering";
 import { fetchCommunityUsersResult } from "./api/community";
 import { scheduleYieldedTask } from "./utils/yieldedTask";
+import { locateRun, longestStaticRuns } from "./utils/selectionStaticLayer";
 import { applyGalaxyTravelProgress } from "./utils/galaxyTravelStyle";
 import { mergeRoster } from "./utils/rosterMerge";
 import { createEarlyRoster, earlyRosterTarget } from "./utils/earlyRoster";
@@ -4298,6 +4299,12 @@ export default function App() {
   const lastPointerTapRef = useRef(null);
   const mouseDraggedRef = useRef(false);
   const tapAtPointRef = useRef(null);
+  // Selection animation frames reuse a cached static portrait layer (see
+  // utils/selectionStaticLayer). Its key includes the world-layer version, which
+  // every avatar load, resize or roster change bumps, plus the scene state.
+  const selectionStaticCacheRef = useRef(null);
+  const selectionStaticCanvasRef = useRef(null);
+  const selectionStaticPendingRef = useRef(null);
   // Admin-only selection highlight FX state (enlarge selected + push neighbors).
   const selectionFxRef = useRef({
     handle: null,
@@ -7288,15 +7295,19 @@ export default function App() {
       cache.set(cacheKey, sprite);
       return sprite;
     };
+    // Paint target of drawNode: the main canvas, or a static selection run
+    // surface; `dskipGlow` paints a run's coverage (avatars and strokes only).
+    let dctx = ctx;
+    let dskipGlow = false;
     const drawNode = (n, scaleFactor, emphasize = false, motionOverride = null) => {
       const shouldDim =
         !playbackActive &&
         dimOthersEnabled &&
         Boolean(curSelected) &&
         n.handle !== curSelected;
-      ctx.save();
+      dctx.save();
       if (shouldDim) {
-        ctx.globalAlpha *= 0.6;
+        dctx.globalAlpha *= 0.6;
       }
       let nodeX = n.x;
       let nodeY = n.y;
@@ -7312,11 +7323,11 @@ export default function App() {
         const ent = ft.entering.get(key);
         if (ent) {
           if (ft.entersStartedAt <= 0) {
-            ctx.restore();
+            dctx.restore();
             return;
           }
           if (ent.opacity <= 0.01 && ent.progress < 0.01) {
-            ctx.restore();
+            dctx.restore();
             return;
           }
           nodeX = ent.x;
@@ -7325,7 +7336,7 @@ export default function App() {
           motionOpacity = ent.opacity ?? 1;
         }
       }
-      if (motionOpacity < 1) ctx.globalAlpha *= Math.max(0, motionOpacity);
+      if (motionOpacity < 1) dctx.globalAlpha *= Math.max(0, motionOpacity);
       const drawScale = scaleFactor * motionScale;
       const drawHalf = (n.side * drawScale) / 2;
       const drawX = nodeX - drawHalf;
@@ -7347,24 +7358,24 @@ export default function App() {
       const baseStroke = aura
         ? aura.replace(/[\d.]+\)$/, `${0.72 * alpha})`)
         : "rgba(120,130,150," + alpha + ")";
-      if (aura && !(ft.simplifyGlow && filterMotionActive && !emphasize)) {
+      if (aura && !dskipGlow && !(ft.simplifyGlow && filterMotionActive && !emphasize)) {
         const hasBreathingHalo =
           useBreathingHalo &&
           breathingHaloHandlesRef.current.has(normalizeHandle(n.handle));
         if (!hasBreathingHalo) {
           const glow = getGlow(aura, drawSide, emphasize);
           if (glow && glow.canvas) {
-            ctx.save();
-            ctx.globalCompositeOperation = "lighter";
-            ctx.globalAlpha = emphasize ? 1 : 1;
-            ctx.drawImage(glow.canvas, drawX - glow.pad, drawY - glow.pad);
+            dctx.save();
+            dctx.globalCompositeOperation = "lighter";
+            dctx.globalAlpha = emphasize ? 1 : 1;
+            dctx.drawImage(glow.canvas, drawX - glow.pad, drawY - glow.pad);
             if (!emphasize) {
               // Multi-pass only on non-Firefox profile.
               for (let p = 1; p < nonEmphasizedGlowPasses; p++) {
-                ctx.drawImage(glow.canvas, drawX - glow.pad, drawY - glow.pad);
+                dctx.drawImage(glow.canvas, drawX - glow.pad, drawY - glow.pad);
               }
             }
-            ctx.restore();
+            dctx.restore();
           }
         }
       }
@@ -7374,39 +7385,39 @@ export default function App() {
         if (isPerfDebugEnabled()) {
           perfSetMs("firstAvatarPaintMs", perfNowSinceNav());
         }
-        ctx.save();
-        ctx.beginPath();
-        if (typeof ctx.roundRect === "function") {
-          ctx.roundRect(drawX, drawY, drawSide, drawSide, r);
+        dctx.save();
+        dctx.beginPath();
+        if (typeof dctx.roundRect === "function") {
+          dctx.roundRect(drawX, drawY, drawSide, drawSide, r);
         } else {
-          ctx.rect(drawX, drawY, drawSide, drawSide);
+          dctx.rect(drawX, drawY, drawSide, drawSide);
         }
-        ctx.clip();
+        dctx.clip();
         // Preserve photo detail when a large source is reduced to an avatar.
         // Keep this inside the avatar save/restore: glows and layers are unchanged.
-        ctx.imageSmoothingQuality = "high";
-        ctx.drawImage(img, drawX, drawY, drawSide, drawSide);
-        ctx.restore();
+        dctx.imageSmoothingQuality = "high";
+        dctx.drawImage(img, drawX, drawY, drawSide, drawSide);
+        dctx.restore();
       } else {
-        ctx.fillStyle = baseFill;
-        ctx.beginPath();
-        if (typeof ctx.roundRect === "function") {
-          ctx.roundRect(drawX, drawY, drawSide, drawSide, r);
+        dctx.fillStyle = baseFill;
+        dctx.beginPath();
+        if (typeof dctx.roundRect === "function") {
+          dctx.roundRect(drawX, drawY, drawSide, drawSide, r);
         } else {
-          ctx.rect(drawX, drawY, drawSide, drawSide);
+          dctx.rect(drawX, drawY, drawSide, drawSide);
         }
-        ctx.fill();
+        dctx.fill();
       }
-      ctx.strokeStyle = baseStroke;
-      ctx.lineWidth = (isSelected ? 3 : isHovered ? 2 : 1) / scale;
-      ctx.beginPath();
-      if (typeof ctx.roundRect === "function") {
-        ctx.roundRect(drawX, drawY, drawSide, drawSide, r);
+      dctx.strokeStyle = baseStroke;
+      dctx.lineWidth = (isSelected ? 3 : isHovered ? 2 : 1) / scale;
+      dctx.beginPath();
+      if (typeof dctx.roundRect === "function") {
+        dctx.roundRect(drawX, drawY, drawSide, drawSide, r);
       } else {
-        ctx.rect(drawX, drawY, drawSide, drawSide);
+        dctx.rect(drawX, drawY, drawSide, drawSide);
       }
-      ctx.stroke();
-      ctx.restore();
+      dctx.stroke();
+      dctx.restore();
       // Badges are placed and painted after every avatar, in screen space, so a
       // badge can be rejected when it would touch any neighbour's current extent.
       const handleKey = normalizeHandle(n.handle);
@@ -7426,37 +7437,66 @@ export default function App() {
     const curHover = hoverRef.current;
     const curSelected = selectedHandleRef.current;
 
-    if (useBreathingHalo && breathingHaloHandlesRef.current.size > 0) {
-      const breathingReducedMotion = readReducedMotionPreference();
-      const breathNowMs = performance.now();
-      for (const n of nodes) {
-        const handleKey = normalizeHandle(n.handle);
-        if (!breathingHaloHandlesRef.current.has(handleKey)) continue;
-        if (!playbackShowsWorldNode(n)) continue;
-        if (!introShowsWorldNode(n)) continue;
-        const stance = getNodeStance(n, labels);
-        const aura = stanceColor(stance, activeProposalRef.current);
-        if (!aura) continue;
-        const glow = getGlow(aura, n.side, false);
-        if (!glow?.canvas) continue;
-        const breathAlpha = breathingHaloAlpha(
-          breathNowMs,
-          breathingHaloPhaseOffsetMs(n.handle),
-          breathingReducedMotion
-        );
-        const drawHalf = n.side / 2;
-        ctx.save();
-        ctx.globalCompositeOperation = "lighter";
-        ctx.globalAlpha = breathAlpha;
-        ctx.drawImage(glow.canvas, n.x - drawHalf - glow.pad, n.y - drawHalf - glow.pad);
-        for (let p = 1; p < nonEmphasizedGlowPasses; p++) {
-          ctx.drawImage(glow.canvas, n.x - drawHalf - glow.pad, n.y - drawHalf - glow.pad);
-        }
-        ctx.globalAlpha = 1;
-        ctx.globalCompositeOperation = "source-over";
-        ctx.restore();
+    // Selection animation frame eligible for the cached static layer: nothing
+    // but the selection layers (and the time-animated breathing halos) changes.
+    const selTr = selectionFxRef.current.tr;
+    const selCacheEligible =
+      !isCapture &&
+      Boolean(selTr?.animating) &&
+      !filterMotionActive &&
+      !playbackActive &&
+      !introActive &&
+      !cameraInteractingRef.current &&
+      ft.exiting.length === 0 &&
+      // Comparison switch for ?debugPerformance=1 sessions only (pixel tests).
+      !(isPerfDebugEnabled() && window.__chSelectionStaticLayer === false);
+    if (!isCapture && !selCacheEligible && selectionStaticCacheRef.current) {
+      // Animation over (or interrupted): drop the cache and free its surfaces.
+      selectionStaticCacheRef.current = null;
+      selectionStaticPendingRef.current = null;
+      for (const c of selectionStaticCanvasRef.current || []) {
+        c.width = 0;
+        c.height = 0;
       }
+      selectionStaticCanvasRef.current = null;
     }
+    // Halos (cluster and breathing) stay live and in place: the static layer is
+    // a transparent portrait layer composited above them.
+
+    const drawBreathingHalos = () => {
+      if (useBreathingHalo && breathingHaloHandlesRef.current.size > 0) {
+        const breathingReducedMotion = readReducedMotionPreference();
+        const breathNowMs = performance.now();
+        for (const n of nodes) {
+          const handleKey = normalizeHandle(n.handle);
+          if (!breathingHaloHandlesRef.current.has(handleKey)) continue;
+          if (!playbackShowsWorldNode(n)) continue;
+          if (!introShowsWorldNode(n)) continue;
+          const stance = getNodeStance(n, labels);
+          const aura = stanceColor(stance, activeProposalRef.current);
+          if (!aura) continue;
+          const glow = getGlow(aura, n.side, false);
+          if (!glow?.canvas) continue;
+          const breathAlpha = breathingHaloAlpha(
+            breathNowMs,
+            breathingHaloPhaseOffsetMs(n.handle),
+            breathingReducedMotion
+          );
+          const drawHalf = n.side / 2;
+          ctx.save();
+          ctx.globalCompositeOperation = "lighter";
+          ctx.globalAlpha = breathAlpha;
+          ctx.drawImage(glow.canvas, n.x - drawHalf - glow.pad, n.y - drawHalf - glow.pad);
+          for (let p = 1; p < nonEmphasizedGlowPasses; p++) {
+            ctx.drawImage(glow.canvas, n.x - drawHalf - glow.pad, n.y - drawHalf - glow.pad);
+          }
+          ctx.globalAlpha = 1;
+          ctx.globalCompositeOperation = "source-over";
+          ctx.restore();
+        }
+      }
+    };
+    drawBreathingHalos();
 
     const base = [], hovered = [], selected = [];
     const hoverScale = 1.14;
@@ -7516,7 +7556,300 @@ export default function App() {
         prefetchGraphAvatar(resolveDrawAvatarUrl(n), n.side * scale * dpr);
       }
     }
-    for (const n of base) drawNode(n, 1, false);
+    /**
+     * Base avatar pass of a selection animation frame (utils/selectionStaticLayer):
+     * the longest runs of consecutive unmoved avatars are painted once into
+     * transparent layers and blitted in their own slot of the original order;
+     * moving avatars (and any run that fails revalidation) are drawn plainly.
+     * Badge placement sees the same avatar list in the same order.
+     */
+    function paintSelectionFrameBase() {
+      const MAX_RUNS = 8;
+      const MIN_RUN = 6;
+      const layers = selTr.layers();
+      // Paint inputs of unselected base avatars. Selection layers are NOT part of
+      // it: a run whose member moves, is selected or hovered fails the per-frame
+      // check below and is painted plainly, so runs survive rapid switches.
+      const key = [
+        nodes, labels, qset, Boolean(curSelected), curHover?.handle ?? null, kbFocusHandleRef.current,
+        scale, tx, ty, cw, ch, dpr, canvas.width, canvas.height,
+        glowProfile.id, glowQuality, nonEmphasizedGlowPasses, dimOthersEnabled,
+        activeProposalRef.current, worldLayerVersionRef.current, accountByHandleRef.current,
+      ];
+      let cache = selectionStaticCacheRef.current;
+      if (
+        !cache ||
+        cache.key.length !== key.length ||
+        !cache.key.every((v, i) => Object.is(v, key[i]))
+      ) {
+        cache = null;
+      }
+      const indexOf = new Map(base.map((n, i) => [n, i]));
+      const entryOf = new Map();
+      const drawPlain = (n) => {
+        const before = frameAvatars.length;
+        drawNode(n, 1, false);
+        if (frameAvatars.length > before) entryOf.set(n, frameAvatars[frameAvatars.length - 1]);
+      };
+      // Valid cached runs at their current slot.
+      const runAt = new Map();
+      if (cache) {
+        for (const run of cache.runs) {
+          const at = locateRun(base, indexOf, run.members);
+          if (at == null || !run.members.every((n, k) => n.x === run.xs[k] && n.y === run.ys[k])) continue;
+          runAt.set(at, run);
+        }
+        // Rebuild (next frame, see below) once most cached coverage is lost.
+        let covered = 0;
+        for (const run of runAt.values()) covered += run.members.length;
+        if (covered * 2 < cache.coverage) {
+          cache = null;
+          runAt.clear();
+          selectionStaticCacheRef.current = null;
+          selectionStaticPendingRef.current = null;
+        }
+      }
+      // Build only when the same scene state repeats for a second frame: a rapid
+      // switch whose state changes every frame never pays for unused surfaces.
+      const pending = selectionStaticPendingRef.current;
+      const keyRepeated =
+        pending && pending.length === key.length && pending.every((v, i) => Object.is(v, key[i]));
+      selectionStaticPendingRef.current = cache ? null : key;
+      let built = null;
+      if (!cache && keyRepeated) {
+        // New runs: avatars a selection layer displaces never join a run. A
+        // bystander nudged in flight fails its run's per-frame position check
+        // and is then painted plainly with its run (never from a stale layer).
+        const moving = new Set();
+        for (const l of layers) for (const d of l.displaced) moving.add(d.node);
+        const isMoving = (n) => moving.has(n);
+        // Peak pixel budget of a build: the full-canvas scratch copy plus every
+        // run surface (two per run). Retained after the build: run surfaces only.
+        // Above the budget nothing is cached (fail closed: plain drawing).
+        const graphPixels = canvas.width * canvas.height;
+        const pixelCap = Math.min(graphPixels * 3, 12_000_000);
+        let pixels = graphPixels;
+        const runs = graphPixels * 2 <= pixelCap ? longestStaticRuns(base, isMoving, MIN_RUN, MAX_RUNS) : [];
+        built = { key, runs: [] };
+        const m = ctx.getTransform();
+        let pool = selectionStaticCanvasRef.current;
+        if (!pool) pool = selectionStaticCanvasRef.current = [];
+        runs.forEach((r) => {
+          const members = base.slice(r.start, r.end);
+          // Device-pixel crop of everything the run paints (avatars + glows).
+          let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+          for (const n of members) {
+            const aura = stanceColor(getNodeStance(n, labels), activeProposalRef.current);
+            const glow = aura ? getGlow(aura, n.side, false) : null;
+            const half = n.side / 2;
+            const pad = Math.max(glow?.pad || 0, 3 / Math.max(1e-6, scale));
+            const ext = glow?.canvas ? Math.max(glow.canvas.width, glow.canvas.height) : n.side + pad * 2;
+            const wx0 = n.x - half - pad, wy0 = n.y - half - pad;
+            const wx1 = Math.max(n.x + half + pad, wx0 + ext), wy1 = Math.max(n.y + half + pad, wy0 + ext);
+            bx0 = Math.min(bx0, wx0 * m.a + m.e);
+            by0 = Math.min(by0, wy0 * m.d + m.f);
+            bx1 = Math.max(bx1, wx1 * m.a + m.e);
+            by1 = Math.max(by1, wy1 * m.d + m.f);
+          }
+          const cx = Math.max(0, Math.floor(bx0)), cy = Math.max(0, Math.floor(by0));
+          const cw2 = Math.min(canvas.width, Math.ceil(bx1)) - cx, ch2 = Math.min(canvas.height, Math.ceil(by1)) - cy;
+          // Two surfaces per run (see blit).
+          if (cw2 <= 0 || ch2 <= 0 || pixels + 2 * cw2 * ch2 > pixelCap) return;
+          pixels += 2 * cw2 * ch2;
+          const surfaceAt = (slot) => {
+            let surface = pool[slot];
+            if (!surface) {
+              surface = pool[slot] = document.createElement("canvas");
+              surface.dataset.selectionRun = "1";
+            }
+            if (surface.width !== cw2 || surface.height !== ch2) {
+              surface.width = cw2;
+              surface.height = ch2;
+            } else {
+              surface.getContext("2d")?.clearRect(0, 0, cw2, ch2);
+            }
+            return surface;
+          };
+          const surface = surfaceAt(built.runs.length * 2);
+          const cover = surfaceAt(built.runs.length * 2 + 1);
+          const lctx = surface.getContext("2d");
+          const cctx = cover.getContext("2d");
+          if (!lctx || !cctx) return;
+          built.runs.push({
+            members,
+            xs: members.map((n) => n.x),
+            ys: members.map((n) => n.y),
+            surface,
+            lctx,
+            cover,
+            cctx,
+            cx,
+            cy,
+            m,
+            entries: null,
+          });
+        });
+        // Release pool surfaces this build does not use (earlier selections,
+        // previous sizes): only the surfaces of the current runs stay retained.
+        for (let k = built.runs.length * 2; k < pool.length; k++) {
+          pool[k].width = 0;
+          pool[k].height = 0;
+        }
+        pool.length = built.runs.length * 2;
+        for (const run of built.runs) runAt.set(indexOf.get(run.members[0]), run);
+        built.coverage = built.runs.reduce((sum, run) => sum + run.members.length, 0);
+        // Rasterize every run ON THE GRAPH CANVAS (the same raster path as a
+        // plain draw; a detached canvas resamples portraits differently) and
+        // copy the pixels out exactly. The frame so far is saved and restored
+        // with pixel copies; nothing here is ever presented.
+        if (built.runs.length) {
+          const saved = document.createElement("canvas");
+          saved.width = canvas.width;
+          saved.height = canvas.height;
+          const sctx = saved.getContext("2d");
+          const copyInto = (target, source, sx, sy, w2, h2) => {
+            target.save();
+            target.setTransform(1, 0, 0, 1, 0, 0);
+            target.globalAlpha = 1;
+            target.globalCompositeOperation = "copy";
+            target.drawImage(source, sx, sy, w2, h2, 0, 0, w2, h2);
+            target.restore();
+          };
+          const clearGraph = () => {
+            ctx.save();
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.restore();
+          };
+          let ok = false;
+          if (sctx) {
+            copyInto(sctx, canvas, 0, 0, canvas.width, canvas.height);
+            try {
+              for (const run of built.runs) {
+                clearGraph();
+                run.entries = [];
+                for (const n of run.members) {
+                  const before = frameAvatars.length;
+                  drawNode(n, 1, false);
+                  run.entries.push(frameAvatars.length > before ? frameAvatars[frameAvatars.length - 1] : null);
+                  frameAvatars.length = before;
+                }
+                copyInto(run.lctx, canvas, run.cx, run.cy, run.surface.width, run.surface.height);
+                // Coverage: avatars and strokes only (only its alpha is used).
+                clearGraph();
+                const keep = frameAvatars.length;
+                dskipGlow = true;
+                try {
+                  for (const n of run.members) drawNode(n, 1, false);
+                } finally {
+                  dskipGlow = false;
+                  frameAvatars.length = keep;
+                }
+                copyInto(run.cctx, canvas, run.cx, run.cy, run.cover.width, run.cover.height);
+              }
+              ok = true;
+            } catch {
+              ok = false; // fail closed: this frame and later ones draw plainly
+            } finally {
+              // Always put the frame back and release the scratch copy.
+              copyInto(ctx, saved, 0, 0, canvas.width, canvas.height);
+              saved.width = 0;
+              saved.height = 0;
+            }
+          }
+          if (!ok) {
+            built.runs = [];
+            built.coverage = 0;
+            runAt.clear();
+            for (const c of pool) {
+              c.width = 0;
+              c.height = 0;
+            }
+            pool.length = 0;
+          }
+        }
+      }
+      // Painting a run over D gives D·k + C per premultiplied pixel, alpha
+      // included (additive glows add; an avatar/stroke of alpha a scales what is
+      // below by 1 − a). `cover` holds alpha 1 − k (the run's avatars and
+      // strokes alone); `surface` holds C (the run painted on transparent).
+      // destination-out the cover (D·k), then add C: the same result as
+      // painting the run, over the live halos.
+      // ?debugPerformance=1 test hook: lets a test compare this cached base pass
+      // with a same-frame replay of the plain pass (no analysis in the app).
+      const refHook =
+        isPerfDebugEnabled() && window.__chSelectionReference && typeof window.__chSelectionReference.after === "function"
+          ? window.__chSelectionReference
+          : null;
+      refHook?.before?.(canvas);
+      const blit = (run) => {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = "destination-out";
+        ctx.drawImage(run.cover, run.cx, run.cy);
+        ctx.globalCompositeOperation = "lighter";
+        ctx.drawImage(run.surface, run.cx, run.cy);
+        ctx.restore();
+      };
+      let reused = 0;
+      for (let i = 0; i < base.length; ) {
+        const run = runAt.get(i);
+        if (!run) {
+          drawPlain(base[i]);
+          i += 1;
+          continue;
+        }
+        // Reuse = a run from an existing cache (not one built this frame).
+        if (!built) reused += 1;
+        run.members.forEach((n, k) => {
+          if (run.entries[k]) entryOf.set(n, run.entries[k]);
+        });
+        blit(run);
+        i += run.members.length;
+      }
+      if (built) selectionStaticCacheRef.current = built;
+      if (refHook) {
+        const m = ctx.getTransform();
+        const replay = (rctx) => {
+          rctx.setTransform(m);
+          const keep = frameAvatars.length;
+          dctx = rctx;
+          try {
+            for (const n of base) drawNode(n, 1, false);
+          } finally {
+            dctx = ctx;
+            frameAvatars.length = keep;
+          }
+        };
+        const faces = [];
+        for (const n of base) {
+          const e = entryOf.get(n);
+          if (!e) continue;
+          // Device px: the square, its corner radius and the (1 CSS px) border.
+          const sideWorld = e.side / scale;
+          faces.push({
+            x: e.x * dpr,
+            y: e.y * dpr,
+            side: e.side * dpr,
+            radius: radius(sideWorld) * scale * dpr,
+            stroke: dpr,
+          });
+        }
+        refHook.after(canvas, replay, { runs: runAt.size, reused, built: Boolean(built), faces });
+      }
+      // Same avatar list, same order as a full draw (badge placement).
+      frameAvatars.length = 0;
+      for (const n of base) {
+        const e = entryOf.get(n);
+        if (e) frameAvatars.push(e);
+      }
+    }
+    if (selCacheEligible) {
+      paintSelectionFrameBase();
+    } else {
+      for (const n of base) drawNode(n, 1, false);
+    }
     for (const n of hovered) drawNode(n, hoverScale, true);
     for (const n of shrinking) {
       const sc = shrinkingScale.get(n) || 1;

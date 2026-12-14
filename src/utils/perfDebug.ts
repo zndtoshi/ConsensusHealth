@@ -13,6 +13,8 @@ export type PerfDebugCounters = {
   dragFrameMsTotal: number;
   dragFrameMsMax: number;
   worldLayerBuilds: number;
+  selectionStaticBuilds: number;
+  selectionStaticReuse: number;
   lastApiMs: number | null;
   firstBackgroundPaintMs: number | null;
   firstAvatarPaintMs: number | null;
@@ -32,6 +34,8 @@ const emptyCounters = (): PerfDebugCounters => ({
   dragFrameMsTotal: 0,
   dragFrameMsMax: 0,
   worldLayerBuilds: 0,
+  selectionStaticBuilds: 0,
+  selectionStaticReuse: 0,
   lastApiMs: null,
   firstBackgroundPaintMs: null,
   firstAvatarPaintMs: null,
