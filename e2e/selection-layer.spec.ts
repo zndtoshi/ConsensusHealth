@@ -30,7 +30,24 @@ const roster = Array.from({ length: 300 }, (_, i) => ({
 }));
 
 type Rect = { x: number; y: number; w: number };
-type Ref = { runs: number; reused: number; built: boolean; faceMax: number; glowMax: number; ringMax: number; changed: number; total: number; interior: number; control: number };
+type Ref = {
+  runs: number;
+  reused: number;
+  built: boolean;
+  faceMax: number;
+  glowMax: number;
+  ringMax: number;
+  changed: number;
+  total: number;
+  interior: number;
+  control: number;
+  /** Production portraits from the start of this pass up to the base pass: run builds (true build overhead). */
+  build: number;
+  /** Production portraits in this frame's cached base pass (plain-drawn nodes; blits are not portraits). */
+  baseCached: number;
+  /** Portraits of the plain base pass for the SAME frame (first replay). */
+  plainBase: number;
+};
 type Scene = { path: string; mock: boolean };
 
 /** Composited as D·k + C from two 8-bit surfaces: a few levels of rounding. */
@@ -58,6 +75,13 @@ async function run(browser: Browser, layer: boolean, scene: Scene, opts: Opts = 
     };
     const w = window as unknown as {
       __portraits: number;
+      /** Monotonic production-portrait count (never reset): basis of the per-pass marks. */
+      __mono: number;
+      __replayPortraits: number;
+      /** __mono at the last full clear of the graph canvas. */
+      __clearMark: number;
+      /** Portraits rasterized for run surfaces (drawn after a full clear, copied out to a run). */
+      __buildPortraits: number;
       __blits: number;
       __replaying: boolean;
       __rects: Record<string, Rect>;
@@ -65,14 +89,26 @@ async function run(browser: Browser, layer: boolean, scene: Scene, opts: Opts = 
       __chSelectionReference?: Hook;
     };
     w.__replaying = false;
+    w.__replayPortraits = 0;
+    w.__mono = 0;
+    w.__clearMark = 0;
+    w.__buildPortraits = 0;
     if (!on) w.__chSelectionStaticLayer = false;
     else if (reference) {
       // Same-frame reference: snapshot the live halos/background before the
       // base pass, replay the plain pass onto it, compare with the cached pass.
       let snap: HTMLCanvasElement | null = null;
+      let build = 0;
+      let buildMark = 0;
+      let baseStart = 0;
       w.__chSelectionReference = {
         results: [],
         before(c) {
+          // A frame's run builds happen inside its cached pass, before the
+          // base pass: everything rasterized for runs since the last frame.
+          build = w.__buildPortraits - buildMark;
+          buildMark = w.__buildPortraits;
+          baseStart = w.__mono;
           snap = document.createElement("canvas");
           snap.width = c.width;
           snap.height = c.height;
@@ -80,6 +116,7 @@ async function run(browser: Browser, layer: boolean, scene: Scene, opts: Opts = 
         },
         after(c, replay, info) {
           if (!snap) return;
+          const baseCached = w.__mono - baseStart;
           // Same canvas, device and pose: read the cached pass, restore the
           // backdrop, replay the plain pass on the SAME context (twice: the
           // second is a plain-vs-plain control), then put the cached pixels back.
@@ -109,7 +146,9 @@ async function run(browser: Browser, layer: boolean, scene: Scene, opts: Opts = 
             }
             return g.getImageData(0, 0, c.width, c.height).data;
           };
+          w.__replayPortraits = 0;
           const b = plain();
+          const plainBase = w.__replayPortraits;
           const b2 = plain();
           copy(g, cachedCopy);
           let control = 0;
@@ -155,7 +194,21 @@ async function run(browser: Browser, layer: boolean, scene: Scene, opts: Opts = 
             else if (face[q] === 2) ringMax = Math.max(ringMax, d);
             else glowMax = Math.max(glowMax, d);
           }
-          this.results.push({ runs: info.runs, reused: info.reused, built: info.built, faceMax, glowMax, ringMax, changed, total: c.width * c.height, interior, control });
+          this.results.push({
+            runs: info.runs,
+            reused: info.reused,
+            built: info.built,
+            faceMax,
+            glowMax,
+            ringMax,
+            changed,
+            total: c.width * c.height,
+            interior,
+            control,
+            build,
+            baseCached,
+            plainBase,
+          });
           snap = null;
         },
       };
@@ -168,10 +221,25 @@ async function run(browser: Browser, layer: boolean, scene: Scene, opts: Opts = 
     (P as unknown as { drawImage: unknown }).drawImage = function (this: CanvasRenderingContext2D, ...a: unknown[]) {
       const img = a[0];
       const c0 = this.canvas;
+      if (
+        img instanceof HTMLCanvasElement &&
+        img.isConnected &&
+        img.style.touchAction === "none" &&
+        c0.dataset.selectionRun &&
+        !w.__replaying
+      ) {
+        // A run copied out of the graph canvas: the portraits drawn since the
+        // last full clear were rasterized for this run surface.
+        w.__buildPortraits += w.__mono - w.__clearMark;
+        w.__clearMark = w.__mono;
+      }
       if (img instanceof HTMLCanvasElement && img.dataset.selectionRun && c0.isConnected && c0.style.touchAction === "none") {
         w.__blits += 1; // cached run composited onto the graph
       }
-      if (!w.__replaying && img instanceof HTMLImageElement && /\/avatar(s|-thumbs)\//.test(img.src) && !img.src.includes("_missing") && a.length >= 5) {
+      const portrait = img instanceof HTMLImageElement && /\/avatar(s|-thumbs)\//.test(img.src) && !img.src.includes("_missing") && a.length >= 5;
+      if (portrait && w.__replaying) w.__replayPortraits += 1; // the same-frame plain pass
+      if (!w.__replaying && portrait && img instanceof HTMLImageElement) {
+        w.__mono += 1;
         w.__portraits += 1; // production draws: main and run surfaces (not the test replay)
         if (c0.isConnected && c0.style.touchAction === "none") {
           const t = this.getTransform();
@@ -180,6 +248,15 @@ async function run(browser: Browser, layer: boolean, scene: Scene, opts: Opts = 
         }
       }
       return orig.apply(this, a);
+    };
+    const origClear = P.clearRect;
+    P.clearRect = function (this: CanvasRenderingContext2D, x: number, y: number, cw: number, ch: number) {
+      const c0 = this.canvas;
+      if (c0.isConnected && c0.style.touchAction === "none" && x <= 0 && y <= 0 && cw >= c0.width && ch >= c0.height) {
+        const t = this.getTransform();
+        if (t.a === 1 && t.d === 1 && t.e === 0 && t.f === 0) w.__clearMark = w.__mono;
+      }
+      return origClear.call(this, x, y, cw, ch);
     };
   }, [layer, opts.reference ?? true] as const);
   if (scene.mock) await page.route(/\/api\/community\?proposal=quantum-freeze(&|$)/, (r) => r.fulfill({ json: roster }));
@@ -244,7 +321,17 @@ for (const scene of [
     // Frames that blitted runs from an EARLIER build (build frames excluded).
     expect(reusedFrames, "cached runs reused on later frames").toBeGreaterThan(3);
     expect(refs.filter((r) => r.reused > 0 && r.built).length, "a build frame never counts as reuse").toBe(0);
-    expect(cached.portraits).toBeLessThan(full.portraits);
+    // Workload on the SAME rendered frames: cached (run builds + plainly drawn
+    // nodes) vs the plain base pass replayed for exactly those frames. Totals of
+    // two independent runs are not comparable: asynchronous repaints (avatar
+    // loads, replies) land in real time and may add whole extra frames to either.
+    const cachedWork = refs.reduce((sum, r) => sum + r.build + r.baseCached, 0);
+    const plainWork = refs.reduce((sum, r) => sum + r.plainBase, 0);
+    const buildWork = refs.reduce((sum, r) => sum + r.build, 0);
+    console.log(`selection-layer ${scene.path}: same-frame work cached=${cachedWork} (builds ${buildWork}) plain=${plainWork}`);
+    expect(buildWork, "build overhead is measured").toBeGreaterThan(0);
+    expect(refs.every((r) => r.plainBase > 0), "every frame has a plain replay to compare").toBe(true);
+    expect(cachedWork, "the cache saves portrait work on the same frames, builds included").toBeLessThan(plainWork);
     for (const r of refs) {
       expect(r.control, "plain replay is deterministic on the graph context").toBe(0);
       expect(r.interior, "portrait interiors were compared").toBeGreaterThan(1000);
