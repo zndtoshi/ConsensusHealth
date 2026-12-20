@@ -384,6 +384,8 @@ export async function loadAccessibleProposals(
       status,
       theme_key: themeKey,
       empty_message: String(r.empty_message || "Be the first to map this consensus galaxy."),
+      // Only reached for proposals this caller may open (admin-only rows are skipped above).
+      ...(seed?.presentation ? { presentation: seed.presentation } : {}),
     });
   }
   return { isAdmin, items };

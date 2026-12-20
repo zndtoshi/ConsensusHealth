@@ -39,6 +39,14 @@ export function listOverviewCompletedProposals(
   );
 }
 
+/**
+ * Admin-only drafts in THIS session's catalog (the server lists them only for
+ * the privileged editor). Shown in their own section, never in public totals.
+ */
+export function listOverviewPrivateDrafts(catalog: ProposalConfig[]): ProposalConfig[] {
+  return listEnabledProposals(catalog).filter((p) => p.adminOnly);
+}
+
 export type OverviewProposalStats = {
   proposalId: ProposalId;
   totalUsersWithStance: number;

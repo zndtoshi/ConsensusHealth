@@ -769,6 +769,44 @@ button:focus-visible {
     0 0 24px rgba(34, 197, 94, 0.32);
 }
 
+/* Preference palette: impartial periwinkle / silver / teal-blue, equal weight. */
+.stanceSeg--periwinkle {
+  color: #aab5f7;
+}
+.stanceSeg--silver {
+  color: #cbd2dc;
+}
+.stanceSeg--teal {
+  color: #6fcfd9;
+}
+.stanceSeg--periwinkle.is-active {
+  color: #fff;
+  background: rgba(139, 155, 245, 0.2);
+  border-color: rgba(139, 155, 245, 0.9);
+  box-shadow:
+    0 0 0 1px rgba(139, 155, 245, 0.34),
+    0 0 14px rgba(139, 155, 245, 0.45),
+    0 0 24px rgba(139, 155, 245, 0.28);
+}
+.stanceSeg--silver.is-active {
+  color: #fff;
+  background: rgba(203, 210, 220, 0.16);
+  border-color: rgba(203, 210, 220, 0.9);
+  box-shadow:
+    0 0 0 1px rgba(203, 210, 220, 0.3),
+    0 0 14px rgba(203, 210, 220, 0.34),
+    0 0 22px rgba(203, 210, 220, 0.2);
+}
+.stanceSeg--teal.is-active {
+  color: #fff;
+  background: rgba(56, 189, 204, 0.2);
+  border-color: rgba(56, 189, 204, 0.9);
+  box-shadow:
+    0 0 0 1px rgba(56, 189, 204, 0.34),
+    0 0 14px rgba(56, 189, 204, 0.45),
+    0 0 24px rgba(56, 189, 204, 0.28);
+}
+
 /* Selection pop: brief scale-up that settles, no bounce. */
 @keyframes stanceSegPop {
   0% {
@@ -954,6 +992,42 @@ button:focus-visible {
   overflow-wrap: anywhere;
 }
 
+/* Small original identity marks (ProposalMark). */
+.proposalMark {
+  display: inline-block;
+  flex: none;
+  vertical-align: -0.2em;
+}
+
+/* Paired, equally weighted comparison (two equal columns, stacked when narrow). */
+.proposalContext__pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0 0 8px;
+}
+.proposalContext__pairItem {
+  min-width: 0;
+  padding: 8px 9px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--pair-accent, #cbd5e1) 45%, transparent);
+  background: color-mix(in srgb, var(--pair-accent, #cbd5e1) 7%, transparent);
+}
+.proposalContext__pairHeading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--pair-accent, rgba(191, 219, 254, 0.92));
+  text-transform: none;
+  letter-spacing: 0.02em;
+  font-size: 13px;
+}
+@media (max-width: 520px) {
+  .proposalContext__pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .stanceChoiceCard__accent {
   position: absolute;
   left: 14px;
@@ -969,6 +1043,21 @@ button:focus-visible {
   );
   opacity: 0.45;
   pointer-events: none;
+}
+
+.stanceChoiceCard--preference .stanceChoiceCard__accent {
+  background: linear-gradient(
+    to right,
+    rgba(139, 155, 245, 0.32) 0%,
+    rgba(203, 210, 220, 0.24) 50%,
+    rgba(56, 189, 204, 0.32) 100%
+  );
+}
+.stanceChoiceCard__btnLabel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
 }
 
 .stanceChoiceCard__title {
@@ -3891,4 +3980,14 @@ html[data-browser="firefox"] .stanceGlow {
 .footerInfoPanel__close:focus-visible {
   outline: 2px solid #facc15;
   outline-offset: 1px;
+}
+
+/* Paired identity marks beside a comparison question's title. */
+.proposalMarkPair {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  margin-right: 6px;
+  vertical-align: middle;
 }

@@ -30,7 +30,6 @@ import {
   ensureProposalSchema,
   getProposalById,
   isFinalProposalStatus,
-  listEnabledProposals,
   loadAccessibleProposals,
   resolveProposalAccessAsync,
   type ProposalId,
@@ -296,6 +295,14 @@ app.use(cookieParser(SESSION_SECRET));
 const rateLimitUserId = (req: Request): string | null => getSessionUser(req)?.x_user_id ?? null;
 const rateLimitClientIp = (req: Request) => clientIpRateLimitKey(req, clientIpConfig);
 app.use("/api", createGeneralApiRateLimiter({ getClientIpKey: rateLimitClientIp }));
+// API answers depend on the session (catalog, admin-only proposals, /api/me):
+// never let a shared cache or the browser reuse one across identities. Routes
+// that are genuinely public and immutable (the avatar proxy) set their own.
+app.use("/api", (_req, res, next) => {
+  res.setHeader("Cache-Control", "private, no-store");
+  res.vary("Cookie");
+  next();
+});
 app.use("/auth", createAuthRateLimiter({ getClientIpKey: rateLimitClientIp }));
 app.use(
   "/api/admin",
@@ -1247,6 +1254,9 @@ app.get("/api/proposals", async (req, res, next) => {
     res.json({
       generated_at: new Date().toISOString(),
       admin_galaxies: isAdmin,
+      // Whose session this catalog was computed for (null when signed out): the
+      // frontend only uses admin-only entries while /api/me confirms the same account.
+      session_x_user_id: user?.x_user_id ?? null,
       items,
     });
   } catch (err) {
@@ -1651,15 +1661,23 @@ app.get("/api/me", async (req, res, next) => {
       `SELECT proposal_id, stance FROM user_proposal_stances WHERE x_user_id = $1`,
       [user.x_user_id]
     );
+    // Only proposals this session may open: an admin-only draft never appears
+    // (not even as a null key) for anyone else, including accounts it was set for.
+    const { items: accessible } = await loadAccessibleProposals(pool, user.handle);
+    const accessibleIds = new Set(accessible.map((p) => p.id));
     const proposal_stances: Record<string, string | null> = Object.fromEntries(
-      listEnabledProposals().map((proposal) => [proposal.id, null])
+      accessible.map((proposal) => [proposal.id, null])
     );
     for (const r of stancesRes.rows) {
       const pid = String(r.proposal_id || "");
       const st = normalizeStanceValue(r.stance);
       if (pid in proposal_stances) proposal_stances[pid] = st;
     }
-    const proposal_explanations = await loadExplanationsForUser(pool, user.x_user_id);
+    const proposal_explanations = Object.fromEntries(
+      Object.entries(await loadExplanationsForUser(pool, user.x_user_id)).filter(([pid]) =>
+        accessibleIds.has(pid)
+      )
+    );
     // Canonical: proposal tables only (legacy community_users.stance is mirror, not read).
     res.json({
       ...row,

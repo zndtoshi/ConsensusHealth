@@ -141,7 +141,12 @@ test("integration: fresh database gets the topic row with NULL bip_number and no
     const rows = (
       await iso.pool.query(`SELECT id, bip_number, display_order, status, theme_key, admin_only FROM proposals WHERE enabled ORDER BY display_order`)
     ).rows;
-    assert.deepEqual(rows.map((r) => r.id), [TOPIC, "bip110", "bip54", "bip448", "bip460"]);
+    assert.deepEqual(rows.map((r) => r.id), [TOPIC, "bip110", "bip54", "bip448", "bip460", "hashstone-waystone"]);
+    // The comparison draft is the only admin-only row; it starts empty.
+    assert.deepEqual(
+      rows.filter((r) => r.admin_only).map((r) => [r.id, r.bip_number, r.status, r.theme_key]),
+      [["hashstone-waystone", null, "draft", "nebula-silver"]]
+    );
     assert.equal(rows[0].bip_number, null);
     assert.equal(rows[0].status, "ongoing");
     assert.equal(rows[0].theme_key, "nebula-blue");
@@ -149,6 +154,19 @@ test("integration: fresh database gets the topic row with NULL bip_number and no
     const answers = await iso.pool.query(`SELECT 1 FROM user_proposal_stances WHERE proposal_id = $1`, [TOPIC]);
     assert.equal(answers.rowCount, 0);
     const { items } = await loadAccessibleProposals(iso.pool, null);
+    // Anonymous / ordinary callers never see the draft or its wording; the editor does.
+    assert.equal(items.some((i) => i.id === "hashstone-waystone" || i.presentation), false);
+    assert.equal(
+      (await loadAccessibleProposals(iso.pool, "someone_else")).items.some((i) => i.id === "hashstone-waystone"),
+      false
+    );
+    const editor = (await loadAccessibleProposals(iso.pool, "zndtoshi")).items.find((i) => i.id === "hashstone-waystone");
+    assert.equal(editor?.admin_only, true);
+    assert.equal(editor?.presentation?.palette, "preference");
+    assert.equal(
+      (await iso.pool.query(`SELECT 1 FROM user_proposal_stances WHERE proposal_id = 'hashstone-waystone'`)).rowCount,
+      0
+    );
     assert.equal(items[0].id, TOPIC);
     assert.equal(items[0].bip_number, null);
     assert.equal(items[0].kind, "topic");

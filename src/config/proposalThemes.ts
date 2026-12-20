@@ -8,7 +8,8 @@ export type ProposalThemeKey =
   | "nebula-cyan"
   | "nebula-violet"
   | "nebula-yellow"
-  | "nebula-blue";
+  | "nebula-blue"
+  | "nebula-silver";
 
 export type ProposalVisualTheme = {
   accent: string;
@@ -59,6 +60,14 @@ export const PROPOSAL_THEMES: Record<ProposalThemeKey, ProposalVisualTheme> = {
     nebulaTo: "rgba(15, 23, 42, 0.55)",
     starTint: "rgba(191, 219, 254, 0.55)",
     distantGlow: "rgba(96, 165, 250, 0.45)",
+  },  /** Quiet, impartial silver: favours neither answer of a comparison question. */
+  "nebula-silver": {
+    accent: "#cbd5e1",
+    accentSoft: "rgba(203, 213, 225, 0.16)",
+    nebulaFrom: "rgba(71, 85, 105, 0.16)",
+    nebulaTo: "rgba(15, 23, 42, 0.55)",
+    starTint: "rgba(226, 232, 240, 0.55)",
+    distantGlow: "rgba(203, 213, 225, 0.4)",
   },
 };
 

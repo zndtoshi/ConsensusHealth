@@ -1,11 +1,14 @@
 import { useId, useState } from "react";
 import {
+  answerNoun,
   getProposalPresentation,
   stanceColors,
   stanceLabels,
+  stancePaletteId,
 } from "../config/proposalPresentation";
 import { looksLikeStanceExplanationUrl } from "../utils/stanceExplanationUrl";
 import { ProposalContextDetails } from "./ProposalContextDetails";
+import { ProposalMark } from "./ProposalMark";
 
 const CHOICES = [
   { ui: "against", api: "against", className: "stanceChoiceCard__btn--against" },
@@ -50,6 +53,8 @@ export function StanceChoiceCard({
   const isTopic = presentation.kind === "topic";
   const choiceLabels = stanceLabels(proposal);
   const choiceColors = stanceColors(proposal, "base");
+  const noun = answerNoun(proposal);
+  const isPreference = stancePaletteId(proposal) === "preference";
   const aboutTitle = String(proposalAbout?.title || proposalLabel || "proposal").trim();
   const aboutDescription = String(proposalAbout?.description || "").trim();
   const aboutStatusLabel = String(proposalAbout?.statusLabel || "").trim();
@@ -58,10 +63,10 @@ export function StanceChoiceCard({
   const githubHref = String(proposalAbout?.githubUrl || proposalGithubUrl || "").trim();
 
   const title = stanceFrozen
-    ? "Your stance explanation"
+    ? `Your ${noun} explanation`
     : mode === "change"
-      ? "Change your stance"
-      : "Choose your stance";
+      ? `Change your ${noun}`
+      : `Choose your ${noun}`;
   const subtitle = stanceFrozen
     ? `${aboutTitle} positions are locked. You can still manage a verified X explanation.`
     : isTopic && presentation.question
@@ -137,7 +142,7 @@ export function StanceChoiceCard({
       onClick={canDismiss && !anyBusy ? onDismiss : undefined}
     >
       <div
-        className="stanceChoiceCard"
+        className={`stanceChoiceCard${isPreference ? " stanceChoiceCard--preference" : ""}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={`${formId}-title`}
@@ -213,7 +218,14 @@ export function StanceChoiceCard({
                   if (!hasExisting) setExplanationDecision("");
                 }}
               >
-                {choiceLabels[choice.ui]}
+                {presentation.marks?.[choice.ui] ? (
+                  <span className="stanceChoiceCard__btnLabel">
+                    <ProposalMark mark={presentation.marks[choice.ui]} size={16} />
+                    <span>{choiceLabels[choice.ui]}</span>
+                  </span>
+                ) : (
+                  choiceLabels[choice.ui]
+                )}
               </button>
             );
           })}
@@ -296,11 +308,11 @@ export function StanceChoiceCard({
         {showUrlField && explanationDecision !== "remove" && explanationDecision !== "confirm" ? (
           <div className="stanceChoiceCard__urlBlock">
             <label className="stanceChoiceCard__urlLabel" htmlFor={`${formId}-url`}>
-              Explain your stance on X (optional)
+              Explain your {noun} on X (optional)
             </label>
             <p className="stanceChoiceCard__hint">
               Optional. Add a link to a post from your connected X account, or leave this blank and
-              save your stance.
+              save your {noun}.
             </p>
             <input
               id={`${formId}-url`}
@@ -366,7 +378,7 @@ export function StanceChoiceCard({
               disabled={anyBusy}
               onClick={onDismiss}
             >
-              {stanceFrozen ? "Close" : mode === "change" ? "Keep current stance" : "Not now"}
+              {stanceFrozen ? "Close" : mode === "change" ? `Keep current ${noun}` : "Not now"}
             </button>
           ) : null}
         </div>

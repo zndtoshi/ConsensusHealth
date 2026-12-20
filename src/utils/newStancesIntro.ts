@@ -1,6 +1,7 @@
 import type { NewStanceEvent } from "../api/newStances.js";
 import { NEW_STANCES_HEADING, NEW_STANCES_PUBLIC_ENABLED } from "../config/newStances.js";
 import { STANCE_COLORS } from "./stanceColors.js";
+import { answerNoun, stanceColor, stanceLabel, stancePaletteId } from "../config/proposalPresentation";
 
 /**
  * Legacy GLOBAL keys from when the intro only covered BIP110 (the API defaulted to
@@ -404,12 +405,18 @@ export function computeIntroBandLiftPx(headerHeight: number): number {
 }
 
 /** Accessible name for a staged avatar (visible handles removed from panel). */
-export function introAvatarAriaLabel(handle: unknown, stance: StanceKey): string {
+export function introAvatarAriaLabel(
+  handle: unknown,
+  stance: StanceKey,
+  proposal?: Parameters<typeof stanceLabel>[0]
+): string {
   const h = normalizeHandle(handle);
   const name = h ? `@${h}` : "community member";
-  const stanceLabel =
-    stance === "against" ? "Against" : stance === "approve" ? "Approve" : "Neutral";
-  return `${name}, stance ${stanceLabel}`;
+  // Without a proposal (or for a BIP) this is exactly the historical wording.
+  const label =
+    (proposal && stanceLabel(proposal, stance)) ||
+    (stance === "against" ? "Against" : stance === "approve" ? "Approve" : "Neutral");
+  return `${name}, ${proposal ? answerNoun(proposal) : "stance"} ${label}`;
 }
 
 type LandingNode = { x_user_id?: unknown; x: number; y: number; side: number };
@@ -620,7 +627,20 @@ export function introCountdownDotOpacity(
 }
 
 /** Stance-colored border and glow for staged avatars (matches graph palette). */
-export function introStanceAura(stance: StanceKey): { border: string; glow: string; fill: string } {
+export function introStanceAura(
+  stance: StanceKey,
+  proposal?: Parameters<typeof stanceColor>[0]
+): { border: string; glow: string; fill: string } {
+  if (proposal && stancePaletteId(proposal) === "preference") {
+    const border = stanceColor(proposal, stance, "base");
+    const rgb = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(border);
+    const [r, g, b] = rgb ? [1, 2, 3].map((i) => parseInt(rgb[i]!, 16)) : [203, 210, 220];
+    return {
+      border,
+      glow: `rgba(${r}, ${g}, ${b}, ${stance === "neutral" ? 0.26 : 0.42})`,
+      fill: `rgba(${r}, ${g}, ${b}, 0.14)`,
+    };
+  }
   if (stance === "against") {
     return {
       border: STANCE_COLORS.against,

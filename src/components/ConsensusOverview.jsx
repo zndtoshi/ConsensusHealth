@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchConsensusOverview } from "../api/consensusOverview";
 import { isFinalProposal, isOngoingProposal } from "../config/proposals";
-import { stanceColors, stanceShortLabels } from "../config/proposalPresentation";
+import { answerNoun, stanceColors, stanceShortLabels } from "../config/proposalPresentation";
+import { ProposalMarkPair } from "./ProposalMarkPair";
 import {
   listOverviewCompletedProposals,
   listOverviewOngoingProposals,
+  listOverviewPrivateDrafts,
   buildStanceStarKeys,
   mapOverviewPayloadToStats,
   overviewHeading,
@@ -214,6 +216,54 @@ function OverviewCard({
   );
 }
 
+/**
+ * A private draft tile: title, question and the viewer's own answer only. It
+ * shows no counts, because public aggregates never include admin-only drafts.
+ */
+function PrivateDraftCard({ proposal, onEnter, reducedMotion = false, proposalStances = null }) {
+  const theme = proposal.visualTheme;
+  const noun = answerNoun(proposal);
+  const personal = resolveOverviewPersonalStance({
+    authenticated: true,
+    completed: false,
+    rawStance: readMeProposalStance(proposalStances, proposal.id),
+    proposal,
+  });
+  const yourLabel = `Your ${noun}: ${personal.valueLabel}`;
+  const activate = useCallback(() => onEnter(proposal.id), [onEnter, proposal.id]);
+  return (
+    <button
+      type="button"
+      className={`consensusOverviewCard consensusOverviewCard--private${reducedMotion ? " is-static" : ""}`}
+      style={{ "--card-accent": theme?.accent, "--card-glow": theme?.accentSoft }}
+      aria-label={`Enter private draft ${proposal.title}. ${yourLabel}`}
+      onClick={activate}
+    >
+      <span className="consensusOverviewCard__body">
+        <span className="consensusOverviewCard__titleRow">
+          <ProposalMarkPair proposal={proposal} size={18} />
+          <strong className="consensusOverviewCard__title">{proposal.title}</strong>
+          <span className="consensusOverviewCard__status">PRIVATE DRAFT</span>
+        </span>
+        <span className="consensusOverviewCard__desc">{proposal.description}</span>
+        <span className="consensusOverviewCard__participants">
+          Visible only to you · not included in public totals
+        </span>
+        <span className={`consensusOverviewCard__yourStance${personal.kind === "chosen" ? "" : " is-empty"}`}>
+          Your {noun}:{" "}
+          <span
+            className="consensusOverviewCard__yourStanceValue"
+            style={personal.valueColor ? { color: personal.valueColor } : undefined}
+          >
+            {personal.valueLabel}
+          </span>
+        </span>
+        <span className="consensusOverviewCard__cta">Enter galaxy</span>
+      </span>
+    </button>
+  );
+}
+
 export function ConsensusOverview({
   catalog,
   apiBase = "",
@@ -224,6 +274,7 @@ export function ConsensusOverview({
 }) {
   const ongoing = useMemo(() => listOverviewOngoingProposals(catalog), [catalog]);
   const completed = useMemo(() => listOverviewCompletedProposals(catalog), [catalog]);
+  const privateDrafts = useMemo(() => listOverviewPrivateDrafts(catalog), [catalog]);
   const [payload, setPayload] = useState(null);
   const [loadState, setLoadState] = useState("loading");
   const [reloadToken, setReloadToken] = useState(0);
@@ -332,6 +383,24 @@ export function ConsensusOverview({
           </div>
         ))}
       </div>
+
+      {authenticated && privateDrafts.length ? (
+        <div className="consensusOverview__completed consensusOverview__private">
+          <h2 className="consensusOverview__completedHeading">Private drafts</h2>
+          <div className="consensusOverview__completedList" role="list">
+            {privateDrafts.map((p) => (
+              <div key={p.id} role="listitem">
+                <PrivateDraftCard
+                  proposal={p}
+                  onEnter={onEnterProposal}
+                  reducedMotion={reducedMotion}
+                  proposalStances={proposalStances}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : null}
 
       {completed.length ? (
         <div className="consensusOverview__completed">

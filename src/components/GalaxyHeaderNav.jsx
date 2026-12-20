@@ -8,6 +8,7 @@ import {
 } from "../config/proposals";
 import { getProposalPresentation } from "../config/proposalPresentation";
 import { ProposalContextDetails } from "./ProposalContextDetails";
+import { ProposalMarkPair } from "./ProposalMarkPair";
 
 function proposalStatusLabel(proposal) {
   if (!proposal) return "";
@@ -353,6 +354,7 @@ export function GalaxyHeaderNav({
                       ) : (
                         <span className="galaxyHeaderNav__checkSpacer" aria-hidden="true" />
                       )}
+                      <ProposalMarkPair proposal={p} />
                       <strong>{p.title}</strong>
                       {optionStatus ? (
                         <span className="galaxyHeaderNav__optionStatus">{optionStatus}</span>

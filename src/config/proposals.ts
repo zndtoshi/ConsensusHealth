@@ -5,6 +5,7 @@
  */
 
 import { getTheme, resolveThemeKey, type ProposalThemeKey, type ProposalVisualTheme } from "./proposalThemes";
+import { sanitizeServerPresentation, type ProposalPresentation } from "./proposalPresentation";
 
 export type ProposalId = string;
 
@@ -28,6 +29,11 @@ export type ProposalConfig = {
   themeKey: ProposalThemeKey;
   visualTheme: ProposalVisualTheme;
   emptyMessage: string;
+  /**
+   * Server-held wording (validated) for a question whose text is not bundled,
+   * e.g. an admin-only draft. Only present in an authorized caller's catalog.
+   */
+  presentation?: ProposalPresentation | null;
 };
 
 /**
@@ -172,6 +178,7 @@ export type ProposalApiItem = {
   status?: string;
   theme_key: string;
   empty_message: string;
+  presentation?: unknown;
 };
 
 export function mapApiProposal(item: ProposalApiItem): ProposalConfig {
@@ -193,6 +200,9 @@ export function mapApiProposal(item: ProposalApiItem): ProposalConfig {
     themeKey,
     visualTheme: getTheme(themeKey),
     emptyMessage: String(item.empty_message || "Be the first to map this consensus galaxy."),
+    ...(bipNumber == null && item.presentation != null
+      ? { presentation: sanitizeServerPresentation(item.presentation) }
+      : {}),
   };
 }
 
@@ -317,6 +327,19 @@ export function parseProposalFromPathname(
   catalog: ProposalConfig[] = FALLBACK_PROPOSALS
 ): ProposalId {
   return recognizeProposalPath(pathname, catalog) ?? resolveLandingProposalId(catalog);
+}
+
+/**
+ * Whether a signed-in session may record its own answer here: an ongoing
+ * proposal, or an admin-only draft (present only in an authorized catalog;
+ * the server enforces the same access on every write).
+ */
+export function acceptsOwnAnswers(
+  proposal: { status?: unknown; adminOnly?: boolean } | null | undefined
+): boolean {
+  if (!proposal) return false;
+  const status = resolveProposalStatus(proposal.status);
+  return status === "ongoing" || (status === "draft" && proposal.adminOnly === true);
 }
 
 export function statisticsActionLabel(proposal: { status?: unknown; title?: string } | null | undefined): string {

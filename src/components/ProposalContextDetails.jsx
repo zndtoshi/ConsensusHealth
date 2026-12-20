@@ -1,7 +1,12 @@
+import { stanceColor } from "../config/proposalPresentation";
+import { ProposalMark } from "./ProposalMark";
+
 /**
  * Expandable, balanced context for a non-BIP topic: scope, background,
- * arguments on both sides and neutral source links. Content comes only from
- * the bundled presentation module (never from the database or user input).
+ * arguments on both sides and neutral source links. Content comes from the
+ * bundled presentation module or, for a private draft, from the validated
+ * server catalog entry (proposalPresentation.sanitizeServerPresentation). It is
+ * always rendered as text; never from user input.
  */
 export function ProposalContextDetails({
   presentation,
@@ -15,13 +20,34 @@ export function ProposalContextDetails({
   if (!presentation || presentation.kind !== "topic") return null;
   const context = Array.isArray(presentation.context) ? presentation.context : [];
   const sources = Array.isArray(presentation.sources) ? presentation.sources : [];
-  if (!presentation.scope && !context.length && !sources.length) return null;
+  const comparison = Array.isArray(presentation.comparison) ? presentation.comparison : [];
+  if (!presentation.scope && !context.length && !sources.length && !comparison.length) return null;
+  const owner = { bipNumber: null, presentation };
   const body = (
       <div className="proposalContext__body">
         {presentation.scope ? (
           <p className="proposalContext__scope" id={`${idPrefix}-scope`}>
             {presentation.scope}
           </p>
+        ) : null}
+        {comparison.length ? (
+          <div className="proposalContext__pair">
+            {comparison.map((block, i) => (
+              <section
+                key={block.stance}
+                aria-labelledby={`${idPrefix}-c${i}`}
+                className="proposalContext__pairItem"
+                data-stance={block.stance}
+                style={{ "--pair-accent": stanceColor(owner, block.stance, "base") }}
+              >
+                <h4 id={`${idPrefix}-c${i}`} className="proposalContext__heading proposalContext__pairHeading">
+                  <ProposalMark mark={presentation.marks?.[block.stance]} size={18} />
+                  <span>{block.heading}</span>
+                </h4>
+                <p className="proposalContext__text">{block.body}</p>
+              </section>
+            ))}
+          </div>
         ) : null}
         {context.map((block, i) => (
           <section key={block.heading} aria-labelledby={`${idPrefix}-h${i}`} className="proposalContext__block">

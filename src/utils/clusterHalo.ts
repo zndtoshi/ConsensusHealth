@@ -34,6 +34,30 @@ export const CLUSTER_HALO_GRADIENTS: Record<
   },
 };
 
+/** Impartial halos for a preference question (periwinkle / silver / teal-blue). */
+export const CLUSTER_HALO_PREFERENCE_GRADIENTS: Record<
+  ClusterHaloStance,
+  { center: string; middle: string; edge: string }
+> = {
+  against: {
+    center: "rgba(139, 155, 245, 0.14)",
+    middle: "rgba(139, 155, 245, 0.06)",
+    edge: "rgba(139, 155, 245, 0)",
+  },
+  neutral: {
+    center: "rgba(255, 255, 255, 0.08)",
+    middle: "rgba(203, 210, 220, 0.04)",
+    edge: "rgba(203, 210, 220, 0)",
+  },
+  approve: {
+    center: "rgba(56, 189, 204, 0.14)",
+    middle: "rgba(56, 189, 204, 0.06)",
+    edge: "rgba(56, 189, 204, 0)",
+  },
+};
+
+export type ClusterHaloPalette = "default" | "preference";
+
 export const CLUSTER_HALO_STANCES: readonly ClusterHaloStance[] = ["against", "neutral", "approve"];
 
 /** Breath period + phase offset per stance (6–9s, staggered). */
@@ -119,7 +143,11 @@ export function clusterHaloBreathAlpha(stance: ClusterHaloStance, nowMs: number)
   return 0.96 + wave * 0.04;
 }
 
-export function createClusterHaloSprite(stance: ClusterHaloStance, radius: number): HTMLCanvasElement {
+export function createClusterHaloSprite(
+  stance: ClusterHaloStance,
+  radius: number,
+  palette: ClusterHaloPalette = "default"
+): HTMLCanvasElement {
   const r = Math.max(16, Math.round(radius));
   const size = r * 2;
   const canvas = document.createElement("canvas");
@@ -128,7 +156,7 @@ export function createClusterHaloSprite(stance: ClusterHaloStance, radius: numbe
   const g = canvas.getContext("2d");
   if (!g) return canvas;
 
-  const stops = CLUSTER_HALO_GRADIENTS[stance];
+  const stops = (palette === "preference" ? CLUSTER_HALO_PREFERENCE_GRADIENTS : CLUSTER_HALO_GRADIENTS)[stance];
   const grad = g.createRadialGradient(r, r, 0, r, r, r);
   grad.addColorStop(0, stops.center);
   grad.addColorStop(0.42, stops.middle);
@@ -182,8 +210,9 @@ export function drawClusterHalos(
   nowMs: number,
   spriteCache: Map<string, HTMLCanvasElement>,
   smoothState: ClusterHaloSmoothState,
-  opts?: { freeze?: boolean }
+  opts?: { freeze?: boolean; palette?: ClusterHaloPalette }
 ): ClusterHaloSmoothState {
+  const palette: ClusterHaloPalette = opts?.palette === "preference" ? "preference" : "default";
   const nextSmooth: ClusterHaloSmoothState = { ...smoothState };
 
   for (const stance of CLUSTER_HALO_STANCES) {
@@ -204,10 +233,10 @@ export function drawClusterHalos(
     }
 
     const bucketRadius = bucketClusterHaloRadius(smoothed.radius);
-    const cacheKey = `${stance}|${bucketRadius}`;
+    const cacheKey = palette === "default" ? `${stance}|${bucketRadius}` : `${palette}|${stance}|${bucketRadius}`;
     let sprite = spriteCache.get(cacheKey);
     if (!sprite) {
-      sprite = createClusterHaloSprite(stance, bucketRadius);
+      sprite = createClusterHaloSprite(stance, bucketRadius, palette);
       if (spriteCache.size > 48) spriteCache.clear();
       spriteCache.set(cacheKey, sprite);
     }

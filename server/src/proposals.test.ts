@@ -32,11 +32,16 @@ test("tryResolveProposalId returns null for unknown ids", () => {
   assert.equal(tryResolveProposalId("bip54"), "bip54");
 });
 
-test("enabled proposals: landing topic first, then bip110/54/448/460 in display order", () => {
+test("enabled proposals: landing topic first, then bip110/54/448/460, then the private draft", () => {
   const list = listEnabledProposals();
   assert.deepEqual(
     list.map((p) => p.id),
-    ["quantum-freeze", "bip110", "bip54", "bip448", "bip460"]
+    ["quantum-freeze", "bip110", "bip54", "bip448", "bip460", "hashstone-waystone"]
+  );
+  // Every public entry stays public; only the comparison draft is admin-only.
+  assert.deepEqual(
+    list.filter((p) => p.adminOnly).map((p) => [p.id, p.status, p.bipNumber]),
+    [["hashstone-waystone", "draft", null]]
   );
   assert.match(list.find((p) => p.id === "bip448")?.description || "", /covenant building blocks/i);
 });

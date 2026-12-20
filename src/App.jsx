@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import React, { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { forceCollide, forceManyBody, forceCenter, forceSimulation, forceX, forceY } from "d3-force";
 import {
@@ -91,13 +92,15 @@ import { DeleteAccountDialog } from "./components/DeleteAccountDialog";
 import { parseInfoPagePath } from "./utils/infoPagePath";
 import { snippetStanceExplanation } from "./utils/stanceExplanationSnippet";
 import {
+  acceptsOwnAnswers,
   DEFAULT_PROPOSAL_ID,
   FALLBACK_PROPOSALS,
   getProposalById,
   isFinalProposal,
-  isOngoingProposal,
   listEnabledProposals,
   proposalGithubUrl,
+  proposalPath,
+  recognizeProposalPath,
   resolveLandingProposalId,
   statisticsActionLabel,
   statisticsModalCopy,
@@ -115,10 +118,13 @@ import {
   writeAnonCloudTitlesSeen,
 } from "./utils/cloudTitleIntro";
 import {
+  answerNoun,
   stanceColor as presentationStanceColor,
   stanceLabel,
   stanceLabels,
+  stancePaletteId,
   stanceShortLabels,
+  stanceZoneRgb,
 } from "./config/proposalPresentation";
 import {
   buildLoginReturnSnapshot,
@@ -414,6 +420,40 @@ const STANCE = {
 function stanceColor(stance, proposal = null) {
   if (stance !== STANCE.AGAINST && stance !== STANCE.APPROVE && stance !== STANCE.NEUTRAL) return null;
   return presentationStanceColor(proposal, stance, "ring");
+}
+
+/** Content signature of a catalog (identity, access, wording, order). */
+function proposalCatalogSignature(list) {
+  return JSON.stringify(
+    (Array.isArray(list) ? list : []).map((p) => [
+      p.id, p.adminOnly, p.order, p.status, p.themeKey, p.title, p.shortName,
+      p.description, p.emptyMessage, p.presentation ?? null,
+    ])
+  );
+}
+
+/** Admin picker pill in a preference question's impartial colours. */
+function preferencePillStyle(proposal, stanceKey, active) {
+  const color = presentationStanceColor(proposal, stanceKey, "base");
+  const [r, g, b] = stanceZoneRgb(proposal, stanceKey);
+  return active
+    ? {
+        color: "#fff",
+        borderColor: `rgba(${r},${g},${b},0.9)`,
+        background: `rgba(${r},${g},${b},0.18)`,
+        boxShadow: `0 0 0 1px rgba(${r},${g},${b},0.34), 0 0 14px rgba(${r},${g},${b},0.42)`,
+      }
+    : { color };
+}
+
+function capitalizeWord(word) {
+  const w = String(word || "");
+  return w ? w[0].toUpperCase() + w.slice(1) : w;
+}
+
+/** The proposal when it is a preference question (impartial palette), else undefined. */
+function preferenceProposalOrUndefined(proposal) {
+  return proposal && stancePaletteId(proposal) === "preference" ? proposal : undefined;
 }
 
 function stanceHeaderColor(stance, proposal = null) {
@@ -1110,8 +1150,40 @@ export default function App() {
     return navEpochRef.current.begin();
   }
   const prefersGalaxyReducedMotion = usePrefersReducedMotion();
-  const [proposalCatalog, setProposalCatalog] = useState(FALLBACK_PROPOSALS);
+  // The server catalog as last received, and the account its session belonged to.
+  const [rawProposalCatalog, setProposalCatalog] = useState(FALLBACK_PROPOSALS);
+  const [catalogOwnerXUserId, setCatalogOwnerXUserId] = useState(null);
   const [proposalCatalogReady, setProposalCatalogReady] = useState(false);
+  // Effective catalog: admin-only entries only while /api/me has verified the
+  // very account the catalog was computed for. Anything else (unknown or failed
+  // /api/me, logout, deletion, another account) hides them in the same render.
+  const meAuthenticatedXUserId = me?.authenticated === true ? String(me?.x_user_id ?? "") : "";
+  const proposalCatalog = useMemo(() => {
+    if (meAuthenticatedXUserId && catalogOwnerXUserId === meAuthenticatedXUserId) return rawProposalCatalog;
+    const pub = rawProposalCatalog.filter((p) => !p.adminOnly);
+    return pub.length === rawProposalCatalog.length ? rawProposalCatalog : pub;
+  }, [rawProposalCatalog, catalogOwnerXUserId, meAuthenticatedXUserId]);
+  const privateProposalIdsRef = useRef(new Set());
+  privateProposalIdsRef.current = new Set(rawProposalCatalog.filter((p) => p.adminOnly).map((p) => p.id));
+  // Identity re-check on return to the tab. While it is pending, private
+  // content is not shown or interactive anywhere (view catalog, scene, list,
+  // picker, stats), but the current route is kept so a confirmed owner
+  // continues where they were. Only the newest /api/me request may settle.
+  const [identityCheckPending, setIdentityCheckPending] = useState(false);
+  const identityCheckPendingRef = useRef(false);
+  const meRequestGenRef = useRef(0);
+  const invalidateMeRequests = () => {
+    meRequestGenRef.current += 1;
+    identityCheckPendingRef.current = false;
+    setIdentityCheckPending(false);
+  };
+  // Catalog for every view that lists or names questions (menu, header,
+  // overview, travel overlays): no private entries while identity is pending.
+  const viewProposalCatalog = useMemo(() => {
+    if (!identityCheckPending) return proposalCatalog;
+    const pub = proposalCatalog.filter((p) => !p.adminOnly);
+    return pub.length === proposalCatalog.length ? proposalCatalog : pub;
+  }, [proposalCatalog, identityCheckPending]);
   const showClusterHalo = useMemo(
     () =>
       shouldShowClusterHalo({
@@ -1409,14 +1481,28 @@ export default function App() {
   }, []);
 
   async function loadMe() {
+    // Only the newest request settles: a slower, older reply (for example the
+    // previous owner session) never overrides a newer identity decision, and
+    // logout/deletion invalidate every request already in flight.
+    meRequestGenRef.current += 1;
+    const gen = meRequestGenRef.current;
+    const isLatest = () => gen === meRequestGenRef.current;
+    const settle = () => {
+      if (!isLatest()) return;
+      identityCheckPendingRef.current = false;
+      setIdentityCheckPending(false);
+    };
     try {
       const res = await fetch(`${API_BASE}/api/me`, { credentials: "include" });
+      if (!isLatest()) return null;
       if (!res.ok) {
         meVerifiedRef.current = false;
         setMe({ authenticated: false });
+        settle();
         return false;
       }
       const data = await res.json();
+      if (!isLatest()) return null;
       meVerifiedRef.current = true;
       const authenticated = Boolean(data && data.x_user_id);
       setMe(authenticated ? { authenticated: true, ...data } : { authenticated: false });
@@ -1432,10 +1518,13 @@ export default function App() {
           }));
         }
       }
+      settle();
       return authenticated;
     } catch {
+      if (!isLatest()) return null;
       meVerifiedRef.current = false;
       setMe({ authenticated: false });
+      settle();
       return false;
     }
   }
@@ -1454,7 +1543,8 @@ export default function App() {
       now: Date.now(),
       attemptId,
       pathname: window.location.pathname,
-      catalog: proposalCatalog,
+      // Never snapshot a private question's route or roster into session storage.
+      catalog: proposalCatalog.filter((p) => !p.adminOnly),
       accounts: showOverview ? [] : accounts,
       selectedHandle: selectedHandle ?? null,
     });
@@ -1535,9 +1625,18 @@ export default function App() {
   }
 
   async function logout() {
+    // No /api/me reply already in flight (e.g. a return check) may settle now.
+    invalidateMeRequests();
     // Identity is changing: no roster prefetched under this session may be used.
     rosterPrefetchRef.current.bumpSession();
     dropEarlyRoster("logout");
+    // Admin-only drafts are dropped from the stored catalog too (the effective
+    // catalog already hides them once `me` is cleared below; the refetch confirms).
+    setProposalCatalog((prev) => {
+      const pub = prev.filter((p) => !p.adminOnly);
+      return pub.length === prev.length ? prev : pub;
+    });
+    setCatalogOwnerXUserId(null);
     try {
       await fetch(`${API_BASE}/auth/logout`, {
         method: "POST",
@@ -1922,7 +2021,7 @@ export default function App() {
   const canChooseOwnStance =
     !showOverview &&
     me?.authenticated === true &&
-    isOngoingProposal(activeProposal);
+    acceptsOwnAnswers(activeProposal);
   const canManageOwnExplanation =
     me?.authenticated === true &&
     (canChooseOwnStance || (isFinalProposal(activeProposal) && meHasStance));
@@ -2058,6 +2157,7 @@ export default function App() {
           return;
         }
         if (deletedXId) clearAccountCloudTitlesPending(safeLocalStorage(), deletedXId);
+        invalidateMeRequests();
         setMe({ authenticated: false });
         noteLocalRosterWrite();
         setAccounts((prev) =>
@@ -2156,29 +2256,128 @@ export default function App() {
     [accounts, manualUserQuery, me?.handle]
   );
 
+  // The catalog is session-dependent (admin-only drafts): fetched at mount and
+  // again whenever the signed-in identity changes (popup login, logout, account
+  // switch). The boot fetch and /api/me carry the same cookie, so the first
+  // identity seen needs no second fetch.
+  const meIdentityKey = me == null ? null : me.authenticated ? `u:${String(me.x_user_id ?? "")}` : "anon";
+  const catalogIdentityRef = useRef(undefined);
+  const [catalogEpoch, setCatalogEpoch] = useState(0);
+  useEffect(() => {
+    if (meIdentityKey == null) return;
+    if (catalogIdentityRef.current === undefined) {
+      catalogIdentityRef.current = meIdentityKey;
+      return;
+    }
+    if (catalogIdentityRef.current === meIdentityKey) return;
+    catalogIdentityRef.current = meIdentityKey;
+    setCatalogEpoch((n) => n + 1);
+  }, [meIdentityKey]);
+
   useEffect(() => {
     let cancelled = false;
-    setProposalCatalogReady(false);
+    const initial = catalogEpoch === 0;
+    // A refresh keeps the current (already public-safe) catalog usable meanwhile.
+    if (initial) setProposalCatalogReady(false);
     (async () => {
       try {
-        const { items } = await fetchAccessibleProposals({ apiBase: API_BASE });
+        const { items, sessionXUserId } = await fetchAccessibleProposals({ apiBase: API_BASE });
         if (cancelled) return;
         catalogVerifiedRef.current = items.length > 0;
         const next = items.length ? items : FALLBACK_PROPOSALS;
-        setProposalCatalog(next);
+        // Unchanged content keeps the same state, so a login that changes nothing
+        // in the catalog never reloads the galaxy.
+        setProposalCatalog((prev) => (proposalCatalogSignature(prev) === proposalCatalogSignature(next) ? prev : next));
+        setCatalogOwnerXUserId(sessionXUserId);
         setProposalCatalogReady(true);
       } catch {
         if (!cancelled) {
           catalogVerifiedRef.current = false;
           // Every enabled proposal in the fallback catalog is public. Authentication
           // is required only when a user saves a stance on an ongoing proposal.
-          setProposalCatalog(FALLBACK_PROPOSALS);
+          // A failed refresh never keeps an admin-only entry it can no longer confirm.
+          setProposalCatalog((prev) => {
+            if (initial) return FALLBACK_PROPOSALS;
+            const pub = prev.filter((p) => !p.adminOnly);
+            return pub.length === prev.length ? prev : pub;
+          });
+          setCatalogOwnerXUserId(null);
           setProposalCatalogReady(true);
         }
       }
     })();
     return () => {
       cancelled = true;
+    };
+  }, [catalogEpoch]);
+
+  // A direct link to a question this session may open but the built-in catalog
+  // does not list (an admin-only draft) resolves only once the EFFECTIVE catalog
+  // (server answer + verified owner) contains it: the address still names it and
+  // the current galaxy is merely the landing stand-in for that unresolved address.
+  useEffect(() => {
+    if (typeof window === "undefined" || showOverviewRef.current) return;
+    const fromPath = recognizeProposalPath(window.location.pathname, proposalCatalog);
+    const current = activeProposalIdRef.current;
+    if (!fromPath || fromPath === current) return;
+    if (!proposalCatalog.some((p) => p.id === fromPath && p.adminOnly)) return;
+    if (proposalPath(current, proposalCatalog) === window.location.pathname.replace(/\/+$/, "")) return;
+    setSelectedHandle(null);
+    setActiveProposalId(fromPath);
+  }, [proposalCatalog]);
+
+  // Leaving a private question the session can no longer open (logout, account
+  // deletion or switch, failed /api/me, a refresh without it): go to the landing
+  // galaxy at once. Its roster is hidden immediately (it no longer belongs to the
+  // active question) and any in-flight reply for it is discarded by the loaders.
+  useEffect(() => {
+    if (showOverview) return;
+    if (!privateProposalIdsRef.current.has(activeProposalId)) return;
+    // (A pending return check only hides; this effect acts on a decided identity.)
+    if (proposalCatalog.some((p) => p.id === activeProposalId)) return;
+    const landing = resolveLandingProposalId(proposalCatalog);
+    beginNavigationIntent();
+    setSelectedHandle(null);
+    setStanceChoiceOpen(false);
+    setShowStatsModal(false);
+    setActiveProposalId(landing);
+    writeProposalIdToLocation(landing, true, proposalCatalog);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- beginNavigationIntent only touches refs
+  }, [proposalCatalog, activeProposalId, showOverview]);
+
+  // Revalidate the signed-in identity when the page returns (tab switch, bfcache
+  // restore, window focus): another tab may have logged out, deleted the account
+  // or switched accounts. A changed identity re-derives the effective catalog
+  // immediately and refetches it.
+  const loadMeRef = useRef(null);
+  loadMeRef.current = loadMe;
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof document === "undefined") return undefined;
+    let last = 0;
+    const revalidate = () => {
+      if (document.visibilityState === "hidden") return;
+      if (meRef.current?.authenticated !== true) return;
+      const now = Date.now();
+      if (now - last < 1000) return;
+      last = now;
+      // A session holding private questions hides them synchronously (before
+      // the next paint) until the newest check confirms the same owner.
+      if (privateProposalIdsRef.current.size > 0) {
+        identityCheckPendingRef.current = true;
+        flushSync(() => setIdentityCheckPending(true));
+      }
+      void loadMeRef.current?.();
+    };
+    const onShow = (e) => {
+      if (e.persisted) revalidate();
+    };
+    document.addEventListener("visibilitychange", revalidate);
+    window.addEventListener("focus", revalidate);
+    window.addEventListener("pageshow", onShow);
+    return () => {
+      document.removeEventListener("visibilitychange", revalidate);
+      window.removeEventListener("focus", revalidate);
+      window.removeEventListener("pageshow", onShow);
     };
   }, []);
 
@@ -4856,7 +5055,10 @@ export default function App() {
       plebsMode,
       equalAvatarSizeEnabled
     );
-    const cachedPos = loadLayoutPositions(layoutSig);
+    // A private (admin-only) question never reads or writes the shared, global
+    // layout cache: its participants' handles and positions stay in memory only.
+    const layoutCacheAllowed = !privateProposalIdsRef.current.has(activeProposalIdRef.current);
+    const cachedPos = layoutCacheAllowed ? loadLayoutPositions(layoutSig) : null;
     const restored = cachedPos ? applyLayoutPositions(nodes, cachedPos) : 0;
     const cacheHit = nodes.length > 0 && restored >= Math.floor(nodes.length * 0.8);
 
@@ -4937,7 +5139,7 @@ export default function App() {
         normalizeIslandEdgeGaps(nodes, labelsRef.current, Math.max(16, (regions?.gapPx || 12) * 0.85), 0.5);
       }
       sim.stop();
-      saveLayoutPositions(layoutSig, nodes);
+      if (layoutCacheAllowed) saveLayoutPositions(layoutSig, nodes);
       settleRafRef.current = 0;
       layoutSettlingRef.current = false;
       invalidatePanLayer();
@@ -5410,6 +5612,11 @@ export default function App() {
   // calling draw() directly) for events that can fire in large bursts, such as
   // cached avatar images all resolving their `load` handlers at once — and for
   // pointermove pan/pinch so we never draw more than once per animation frame.
+  // Repaint once a pending identity check settles (the scene was not owned meanwhile).
+  useEffect(() => {
+    if (!identityCheckPending) scheduleDraw();
+  }, [identityCheckPending]);
+
   function scheduleDraw() {
     if (drawRafRef.current) return;
     drawRafRef.current = requestAnimationFrame(() => {
@@ -6514,6 +6721,9 @@ export default function App() {
     // overview, and never another galaxy's still-visible nodes).
     const proposalId = activeProposalIdRef.current;
     if (!proposalId || showOverviewRef.current || nodesProposalRef.current !== proposalId) return;
+    // No intro for a private (admin-only) question: it would have to persist
+    // last-seen markers and a playing session for it in browser storage.
+    if (privateProposalIdsRef.current.has(proposalId)) return;
 
     const playing = readPlayingSession(sessionStorage, proposalId);
     if (shouldDeferIntroForPlayingSession(playing, decision)) {
@@ -6679,7 +6889,10 @@ export default function App() {
       debug: debug.enabled,
       debugMotion: motionDebug.enabled,
       bandActive: true,
-      ariaLabels: scheduled.map((it) => introAvatarAriaLabel(it.handle, it.stance)),
+      // Existing galaxies keep their historical wording; a preference question names its answers.
+      ariaLabels: scheduled.map((it) =>
+        introAvatarAriaLabel(it.handle, it.stance, preferenceProposalOrUndefined(activeProposalRef.current))
+      ),
     });
     if (intro.rafId) cancelAnimationFrame(intro.rafId);
     intro.rafId = requestAnimationFrame(newStancesIntroTick);
@@ -6743,7 +6956,7 @@ export default function App() {
       const drawX = pos.sx - sidePx / 2;
       const drawY = pos.sy - sidePx / 2;
       const rOv = Math.min(14, sidePx * 0.22);
-      const aura = introStanceAura(item.stance);
+      const aura = introStanceAura(item.stance, preferenceProposalOrUndefined(activeProposalRef.current));
       ictx.save();
       ictx.globalAlpha = entrance.opacity;
       const img = drawableAvatar(resolveIntroAvatarUrl(item));
@@ -7201,6 +7414,7 @@ export default function App() {
     // stay in stable positions while avatars fly (avoids Chrome ring trails).
     if (showClusterHalo) {
       const resolveClusterStance = (n) => getNodeStance(n, labels);
+      const haloPalette = stancePaletteId(activeProposalRef.current) === "preference" ? "preference" : "default";
       if (clusterHaloResumeSnapRef.current) {
         clusterHaloSmoothRef.current = snapClusterHaloState(nodes, resolveClusterStance);
         clusterHaloResumeSnapRef.current = false;
@@ -7223,7 +7437,7 @@ export default function App() {
         haloNowMs,
         clusterHaloCacheRef.current,
         clusterHaloSmoothRef.current,
-        filterMotionActive ? { freeze: true } : undefined
+        filterMotionActive ? { freeze: true, palette: haloPalette } : { palette: haloPalette }
       );
     }
 
@@ -7244,7 +7458,7 @@ export default function App() {
       const baseRadius = Math.min(viewCw, viewCh) * (isFirefoxBrowser ? 0.28 : 0.31);
       const zoneRadius = Math.max(120, Math.min(420, baseRadius));
       const getZone = (key, rgb, alpha) => {
-        const cacheKey = `${key}|${Math.round(zoneRadius)}|${alpha}|${glowProfile.id}`;
+        const cacheKey = `${key}|${rgb.join(",")}|${Math.round(zoneRadius)}|${alpha}|${glowProfile.id}`;
         const cache = stanceZoneCacheRef.current;
         if (cache.has(cacheKey)) return cache.get(cacheKey);
         const sprite = createStanceZoneSprite(rgb, zoneRadius, alpha);
@@ -7253,9 +7467,10 @@ export default function App() {
         return sprite;
       };
       const zoneAlphaMul = glowProfile.zoneAlphaMultiplier;
-      const redZone = getZone("red", [220, 38, 38], (isFirefoxBrowser ? 0.055 : 0.07) * zoneAlphaMul);
-      const neutralZone = getZone("neutral", [156, 163, 175], (isFirefoxBrowser ? 0.032 : 0.042) * zoneAlphaMul);
-      const greenZone = getZone("green", [34, 197, 94], (isFirefoxBrowser ? 0.055 : 0.07) * zoneAlphaMul);
+      const zoneProposal = activeProposalRef.current;
+      const redZone = getZone("red", stanceZoneRgb(zoneProposal, "against"), (isFirefoxBrowser ? 0.055 : 0.07) * zoneAlphaMul);
+      const neutralZone = getZone("neutral", stanceZoneRgb(zoneProposal, "neutral"), (isFirefoxBrowser ? 0.032 : 0.042) * zoneAlphaMul);
+      const greenZone = getZone("green", stanceZoneRgb(zoneProposal, "approve"), (isFirefoxBrowser ? 0.055 : 0.07) * zoneAlphaMul);
       const drawZone = (sprite, cx, cy) => {
         const rad = sprite.width / 2;
         ctx.drawImage(sprite, cx - rad, cy - rad);
@@ -8147,6 +8362,9 @@ export default function App() {
   // Hit test squares (screen -> world using current view)
   /** The laid-out nodes belong to the question now on screen (never a previous one). */
   function sceneOwnedByActiveQuestion() {
+    // A private question's scene is not owned (drawn, hit-tested, animated)
+    // while the session's identity is being re-checked.
+    if (identityCheckPendingRef.current && privateProposalIdsRef.current.has(activeProposalIdRef.current)) return false;
     return Boolean(activeProposalIdRef.current) && nodesProposalRef.current === activeProposalIdRef.current;
   }
 
@@ -8575,7 +8793,15 @@ export default function App() {
   // new header (effects that reset them run only after paint).
   // A load error is shown only for the question it belongs to.
   const questionErr = !showOverview && err && errProposalId === activeProposalId ? err : "";
-  const awaitingQuestionData = !showOverview && !questionErr && accountsProposalId !== activeProposalId;
+  // A private question under a pending identity check is treated exactly like
+  // data that does not belong to the active question: canvas hidden, list and
+  // pointer input off, selection/history/overlays suppressed.
+  const privateViewGated =
+    identityCheckPending && !showOverview && privateProposalIdsRef.current.has(activeProposalId);
+  const awaitingQuestionData =
+    !showOverview && !questionErr && (accountsProposalId !== activeProposalId || privateViewGated);
+  // Render-only stand-in: nothing below names or describes a gated private question.
+  const shownProposal = privateViewGated ? null : activeProposal;
   const retryQuestionLoad = () => {
     noteLocalRosterWrite();
     setErr("");
@@ -8668,7 +8894,7 @@ export default function App() {
   ) : !galaxyTravel && (awaitingQuestionData || (loading && accounts.length === 0)) ? (
     <div className="galaxyLoadState" role="status" data-testid="galaxy-loading">
       <span className="galaxyLoadState__spinner" aria-hidden="true" />
-      Loading {activeProposal?.shortName || "galaxy"}…
+      Loading {shownProposal?.shortName || "galaxy"}…
     </div>
   ) : null;
   const questionDataHidden = awaitingQuestionData || Boolean(questionErr);
@@ -8783,7 +9009,7 @@ export default function App() {
                   <div style={{ ...styles.searchDropdownItem, cursor: "default", opacity: 0.66 }}>
                     {awaitingQuestionData
                       ? "Loading…"
-                      : `No matching @handle in ${activeProposal?.shortName || "this galaxy"}`}
+                      : `No matching @handle in ${shownProposal?.shortName || "this galaxy"}`}
                   </div>
                 </div>
               )}
@@ -8825,7 +9051,7 @@ export default function App() {
               <ConsensusUniverseChrome
                 slot="header"
                 proposalId={activeProposalId}
-                catalog={proposalCatalog}
+                catalog={viewProposalCatalog}
                 // Stays usable during a travel: the latest pick wins (navIntent).
                 disabled={false}
                 onNavigate={travelToGalaxy}
@@ -8876,7 +9102,9 @@ export default function App() {
               </div>
               {selectedHeaderExplanation ? (
                 <div className="selectedUserCard__explanation">
-                  <div className="selectedUserCard__explanationLabel">Stance explanation</div>
+                  <div className="selectedUserCard__explanationLabel">
+                    {capitalizeWord(answerNoun(shownProposal))} explanation
+                  </div>
                   {selectedHeaderExplanation.text ? (
                     <div className="selectedUserCard__explanationText">{selectedHeaderExplanation.text}</div>
                   ) : null}
@@ -9062,7 +9290,7 @@ export default function App() {
             </>
           ) : (
             <>
-              {!showOverview ? (
+              {!showOverview && !privateViewGated ? (
                 <>
                   <div style={styles.barDivider} aria-hidden="true" />
                   {canChooseOwnStance ? (
@@ -9070,8 +9298,8 @@ export default function App() {
                       style={{ ...styles.stanceSegment, gridTemplateColumns: "1fr" }}
                       aria-label={
                         meHasStance && meStanceToolbar
-                          ? `Your ${activeProposal?.title || "proposal"} position: ${meStanceToolbar.fullLabel}`
-                          : `Choose your ${activeProposal?.title || "proposal"} position`
+                          ? `Your ${shownProposal?.title || "proposal"} position: ${meStanceToolbar.fullLabel}`
+                          : `Choose your ${shownProposal?.title || "proposal"} position`
                       }
                     >
                       <button
@@ -9088,15 +9316,15 @@ export default function App() {
                   ) : meHasStance && meStanceToolbar ? (
                     <div
                       style={{ ...styles.stanceSegment, gridTemplateColumns: "1fr" }}
-                      aria-label={`Your recorded ${activeProposal?.title || "proposal"} position: ${meStanceToolbar.fullLabel}`}
+                      aria-label={`Your recorded ${shownProposal?.title || "proposal"} position: ${meStanceToolbar.fullLabel}`}
                     >
                       <button
                         type="button"
                         className={`stanceSeg stanceSeg--solo stanceSeg--locked ${meStanceToolbar.className} is-active`}
                         title={
                           isFinalProposal(activeProposal)
-                            ? `Your recorded ${activeProposal?.title || "proposal"} position: ${meStanceToolbar.fullLabel}. Manage your stance explanation.`
-                            : `Your recorded ${activeProposal?.title || "proposal"} position: ${meStanceToolbar.fullLabel}.`
+                            ? `Your recorded ${shownProposal?.title || "proposal"} position: ${meStanceToolbar.fullLabel}. Manage your stance explanation.`
+                            : `Your recorded ${shownProposal?.title || "proposal"} position: ${meStanceToolbar.fullLabel}.`
                         }
                         onClick={canManageOwnExplanation ? openOwnStanceChoice : undefined}
                         disabled={!canManageOwnExplanation}
@@ -9108,7 +9336,7 @@ export default function App() {
                   ) : (
                     <span
                       className="stanceArchiveEmpty"
-                      title={`No ${activeProposal?.title || "proposal"} position was recorded for this account.`}
+                      title={`No ${shownProposal?.title || "proposal"} position was recorded for this account.`}
                     >
                       No position recorded
                     </span>
@@ -9248,7 +9476,7 @@ export default function App() {
           {showOverview ? (
             <>
               <ConsensusOverview
-                catalog={proposalCatalog}
+                catalog={viewProposalCatalog}
                 apiBase={API_BASE}
                 reducedMotion={prefersGalaxyReducedMotion}
                 onEnterProposal={travelToGalaxy}
@@ -9260,7 +9488,7 @@ export default function App() {
                   <ConsensusUniverseChrome
                     slot="overlays"
                     proposalId={activeProposalId}
-                    catalog={proposalCatalog}
+                    catalog={viewProposalCatalog}
                     disabled
                     onNavigate={travelToGalaxy}
                     reducedMotion={prefersGalaxyReducedMotion}
@@ -9297,7 +9525,7 @@ export default function App() {
               />
               {galaxyStatus}
               <AvatarKeyboardNav
-                label={`Avatars in ${activeProposal?.shortName || "this galaxy"}`}
+                label={`Avatars in ${shownProposal?.shortName || "this galaxy"}`}
                 options={questionDataHidden ? EMPTY_AVATAR_OPTIONS : avatarKeyboardOptions}
                 selectedKey={selectedHandle ? normalizeHandle(selectedHandle) : null}
                 onActivate={activateAvatarFromKeyboard}
@@ -9368,7 +9596,7 @@ export default function App() {
               filterBaseAccounts.length === 0 &&
               activeProposalId !== DEFAULT_PROPOSAL_ID ? (
                 <div className="galaxyEmptyState" role="status">
-                  <div className="galaxyEmptyState__title">{activeProposal?.shortName || "Galaxy"}</div>
+                  <div className="galaxyEmptyState__title">{shownProposal?.shortName || "Galaxy"}</div>
                   <div className="galaxyEmptyState__msg">
                     {activeProposal?.emptyMessage || "Be the first to map this consensus galaxy."}
                   </div>
@@ -9379,7 +9607,7 @@ export default function App() {
                   <ConsensusUniverseChrome
                     slot="overlays"
                     proposalId={activeProposalId}
-                    catalog={proposalCatalog}
+                    catalog={viewProposalCatalog}
                     disabled={Boolean(galaxyTravel)}
                     onNavigate={travelToGalaxy}
                     onOverview={goToOverview}
@@ -9431,7 +9659,7 @@ export default function App() {
                 <div ref={tooltipAgeRef} style={styles.tooltipAge} />
                 <div ref={tooltipBioRef} style={styles.tooltipBio} />
                 <div ref={tooltipExplanationLabelRef} style={styles.tooltipExplanationLabel}>
-                  Stance explanation
+                  {capitalizeWord(answerNoun(shownProposal))} explanation
                 </div>
                 <div ref={tooltipExplanationRef} style={styles.tooltipExplanation} />
               </div>
@@ -9448,7 +9676,7 @@ export default function App() {
                     scheduleHideHoverAndHistory();
                   }}
                 >
-                  <div className="avatarHistoryCard__title">Stance history</div>
+                  <div className="avatarHistoryCard__title">{capitalizeWord(answerNoun(shownProposal))} history</div>
                   {historyPanel.loading ? (
                     <div className="avatarHistoryCard__loading">Loading...</div>
                   ) : historyPanel.view?.kind === "initial" ? (
@@ -9458,14 +9686,21 @@ export default function App() {
                         <span className="avatarHistoryCard__value">{historyPanel.view.currentLabel}</span>
                       </div>
                       <div className="avatarHistoryCard__initialRow">
-                        <span className="avatarHistoryCard__label">Initial stance</span>
+                        <span className="avatarHistoryCard__label">Initial {answerNoun(shownProposal)}</span>
                         <span className="avatarHistoryCard__muted">Curated</span>
                       </div>
                     </>
                   ) : historyPanel.view?.kind === "timeline" ? (
                     historyPanel.view.rows.map((row, idx) => (
                       <div className="avatarHistoryCard__row" key={`${row.label}-${row.dateLabel}-${idx}`}>
-                        <span className={`avatarHistoryCard__stance avatarHistoryCard__stance--${row.stance}`}>
+                        <span
+                          className={`avatarHistoryCard__stance avatarHistoryCard__stance--${row.stance}`}
+                          style={
+                            preferenceProposalOrUndefined(activeProposal)
+                              ? { color: presentationStanceColor(activeProposal, row.stance, "word") }
+                              : undefined
+                          }
+                        >
                           {row.label}
                         </span>
                         <span className="avatarHistoryCard__date">{row.dateLabel}</span>
@@ -9473,7 +9708,7 @@ export default function App() {
                       </div>
                     ))
                   ) : (
-                    <div className="avatarHistoryCard__muted">Current stance</div>
+                    <div className="avatarHistoryCard__muted">Current {answerNoun(shownProposal)}</div>
                   )}
                 </div>
               ) : null}
@@ -9657,7 +9892,7 @@ export default function App() {
           </>
         ) : null}
       </div>
-      {showStatsModal && (
+      {showStatsModal && !privateViewGated && (
         <Suspense fallback={null}>
           <StatisticsModal
             open={showStatsModal}
@@ -9684,7 +9919,7 @@ export default function App() {
           />
         </Suspense>
       )}
-      {stanceChoiceOpen && canManageOwnExplanation && !showOverview ? (
+      {stanceChoiceOpen && canManageOwnExplanation && !showOverview && !privateViewGated ? (
         <StanceChoiceCard
           key={`stance-card:${stanceChoiceSession}:${activeProposalId}`}
           open={stanceChoiceOpen}
@@ -9696,7 +9931,7 @@ export default function App() {
           existingExplanation={meExplanation}
           statusMessage={stanceChoiceStatus}
           errorMessage={stanceChoiceError}
-          proposalLabel={activeProposal?.title || "proposal"}
+          proposalLabel={shownProposal?.title || "proposal"}
           proposal={activeProposal}
           proposalGithubUrl={activeProposalGithubUrl}
           proposalAbout={activeProposalAbout}
@@ -9733,7 +9968,7 @@ export default function App() {
           }}
         />
       ) : null}
-      {manualUserPickerOpen ? (
+      {manualUserPickerOpen && !privateViewGated ? (
         <div style={styles.modalBackdrop} onClick={closeManualUserPicker}>
           <div
             style={{ ...styles.manualEditCard, width: "min(440px, calc(100vw - 32px))" }}
@@ -9744,7 +9979,7 @@ export default function App() {
             data-testid="manual-user-picker"
           >
             <div id="manualPickerTitle" style={styles.manualEditTitle}>
-              Set user position · {activeProposal?.title || "proposal"}
+              Set user position · {shownProposal?.title || "proposal"}
             </div>
             <div className="manualPickerTabs" role="tablist" aria-label="Choose how to pick a user">
               {[
@@ -9865,7 +10100,7 @@ export default function App() {
           </div>
         </div>
       ) : null}
-      {manualEditOpen && (
+      {manualEditOpen && !privateViewGated && (
         <div style={styles.modalBackdrop} onClick={() => (manualEditBusy ? null : closeManualEditor())}>
           <div
             style={styles.manualEditCard}
@@ -9876,7 +10111,7 @@ export default function App() {
             data-testid="manual-edit-dialog"
           >
             <div style={styles.manualEditTitle}>
-              {manualEditTargetIsSelf ? "Choose your position" : "Set user position"} · {activeProposal?.title || "proposal"}
+              {manualEditTargetIsSelf ? "Choose your position" : "Set user position"} · {shownProposal?.title || "proposal"}
             </div>
             <div style={styles.manualEditRow}>
               <img
@@ -9941,13 +10176,22 @@ export default function App() {
                   {(["against", "neutral", "approve"]).map((stanceKey) => (
                     <button
                       key={stanceKey}
-                      className={`stanceGlow ${
-                        stanceKey === "against" ? "stance-red" : stanceKey === "neutral" ? "stance-gray" : "stance-green"
-                      } ${manualEditChoice === stanceKey ? (stanceKey === "against" ? "aura aura-red" : stanceKey === "neutral" ? "aura aura-gray" : "aura aura-green") : ""}`}
+                      className={
+                        preferenceProposalOrUndefined(activeProposal)
+                          ? "stanceGlow"
+                          : `stanceGlow ${
+                              stanceKey === "against" ? "stance-red" : stanceKey === "neutral" ? "stance-gray" : "stance-green"
+                            } ${manualEditChoice === stanceKey ? (stanceKey === "against" ? "aura aura-red" : stanceKey === "neutral" ? "aura aura-gray" : "aura aura-green") : ""}`
+                      }
+                      data-stance={stanceKey}
                       style={{
                         ...styles.pill,
                         opacity: manualEditChoice === stanceKey ? 1 : 0.72,
-                        ...(manualEditChoice === stanceKey ? pillActiveStyle(stanceKey === "approve" ? "support" : stanceKey) : null),
+                        ...(preferenceProposalOrUndefined(activeProposal)
+                          ? preferencePillStyle(activeProposal, stanceKey, manualEditChoice === stanceKey)
+                          : manualEditChoice === stanceKey
+                            ? pillActiveStyle(stanceKey === "approve" ? "support" : stanceKey)
+                            : null),
                       }}
                       onClick={() => setManualEditChoice(stanceKey)}
                       disabled={manualEditBusy}
@@ -10019,7 +10263,7 @@ export default function App() {
                       />{" "}
                       This account was removed from the website on{" "}
                       {new Date(manualEditTarget.moderationRemoved.removed_at).toLocaleDateString()}. Add it back to “
-                      {activeProposal?.title || "this question"}” only. Earlier answers are not brought back.
+                      {shownProposal?.title || "this question"}” only. Earlier answers are not brought back.
                     </label>
                   ) : (
                     <div role="alert" style={styles.manualEditErr} data-testid="manual-add-restore-blocked">
@@ -10081,7 +10325,7 @@ export default function App() {
               manualRemoveConfirm ? (
                 <div role="alertdialog" aria-label="Remove from this galaxy" data-testid="galaxy-removal-confirm" style={styles.manualAddHelp}>
                   <p style={{ margin: "0 0 8px" }}>
-                    Remove @{manualEditTarget.handle} from “{activeProposal?.title || "this question"}”? Their position and
+                    Remove @{manualEditTarget.handle} from “{shownProposal?.title || "this question"}”? Their position and
                     explanation for this question are removed. Their account, profile and positions in other galaxies are
                     kept. This is not a ban.
                   </p>

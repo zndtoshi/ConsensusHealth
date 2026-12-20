@@ -88,10 +88,12 @@ test("self-service stance writes are enabled for ongoing proposals; final stays 
 });
 
 test("stance card includes optional verified X explanation URL flow", () => {
-  assert.match(cardSrc, /Explain your stance on X \(optional\)/);
+  // The answer noun is "stance" except where a question names its own ("preference").
+  assert.match(cardSrc, /Explain your \{noun\} on X \(optional\)/);
+  assert.match(cardSrc, /const noun = answerNoun\(proposal\)/);
   assert.match(
     cardSrc,
-    /Optional\. Add a link to a post from your connected X account, or leave this blank and\s*save your stance\./
+    /Optional\. Add a link to a post from your connected X account, or leave this blank and\s*save your \{noun\}\./
   );
   assert.match(cardSrc, /Change explanation/);
   assert.match(cardSrc, /Remove explanation/);
@@ -136,7 +138,7 @@ test("looksLikeStanceExplanationUrl accepts only basic status URLs", () => {
 });
 
 test("hover and selected card render plain-text explanation surfaces", () => {
-  assert.match(appSrc, /Stance explanation/);
+  assert.match(appSrc, /\{capitalizeWord\(answerNoun\(shownProposal\)\)\} explanation/);
   assert.match(appSrc, /snippetStanceExplanation/);
   assert.match(appSrc, /selectedUserCard__explanationText/);
   assert.match(appSrc, /View post on X/);
@@ -156,10 +158,11 @@ test("selected-user card keeps the compact left-aligned identity layout", () => 
   assert.match(cssSrc, /(?:^|\n)\.selectedUserCard__avatar\s*\{[^}]*width:\s*34px[^}]*height:\s*34px/m);
 });
 
-test("own stance chooser is available on ongoing proposals; final can manage explanations", () => {
+test("own stance chooser is available on ongoing proposals (and authorized drafts); final can manage explanations", () => {
+  // acceptsOwnAnswers: ongoing, or an admin-only draft in this session's catalog (see proposals.test.ts).
   assert.match(
     appSrc,
-    /canChooseOwnStance =\s*\n?\s*!showOverview &&\s*\n?\s*me\?\.authenticated === true &&\s*\n?\s*isOngoingProposal\(activeProposal\)/
+    /canChooseOwnStance =\s*\n?\s*!showOverview &&\s*\n?\s*me\?\.authenticated === true &&\s*\n?\s*acceptsOwnAnswers\(activeProposal\)/
   );
   assert.match(appSrc, /canManageOwnExplanation/);
   assert.match(appSrc, /openOwnStanceChoice/);

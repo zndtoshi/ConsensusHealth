@@ -6,6 +6,10 @@
  * BIP proposals resolve to exactly the wording and per-surface colours the app
  * used before topics existed. A non-BIP topic gets its own wording and renders
  * its middle answer white on every surface (plan §7.4).
+ *
+ * A private (admin-only) question keeps its wording on the server: it arrives in
+ * that caller's catalog entry, is validated by `sanitizeServerPresentation`, and
+ * only ever selects colours and marks from the fixed sets in this module.
  */
 
 import { STANCE_COLORS } from "../utils/stanceColors";
@@ -33,16 +37,30 @@ export type StanceLabel = { full: string; short: string };
 
 export type ProposalContextBlock = { heading: string; body: string };
 export type ProposalSourceLink = { label: string; href: string };
+export type ProposalComparisonBlock = { stance: StanceKey; heading: string; body: string };
+
+/** Colour sets: BIP (red/grey/green), topic (white middle), preference (impartial). */
+export type StancePaletteId = "bip" | "topic" | "preference";
+
+/** Small original identity marks drawn by ProposalMark. */
+export type ProposalMarkKey = "hash-stone" | "waymarker";
 
 export type ProposalPresentation = {
   kind: "bip" | "topic";
   /** "proposal" or "question" — used in generic copy. */
   noun: string;
+  /** One recorded answer: "stance" (default) or e.g. "preference". */
+  answerNoun?: string;
   labels: Record<StanceKey, StanceLabel>;
   /** CSS modifier for the neutral toolbar chip (`stanceSeg--gray` / `stanceSeg--white`). */
   neutralChipClass: string;
+  /** Defaults to "bip" for BIPs and "topic" for topics. */
+  palette?: StancePaletteId;
+  marks?: Partial<Record<StanceKey, ProposalMarkKey>>;
   question?: string;
   scope?: string;
+  /** Equally weighted side-by-side descriptions, left answer first. */
+  comparison?: ProposalComparisonBlock[];
   context?: ProposalContextBlock[];
   sources?: ProposalSourceLink[];
 };
@@ -88,6 +106,49 @@ const TOPIC_COLORS: Record<StanceColorSurface, Record<StanceKey, string>> = {
   overviewStar: { ...BIP_COLORS.overviewStar, neutral: "rgba(255,255,255,0.72)" },
   overviewSwatch: { ...BIP_COLORS.overviewSwatch, neutral: WHITE },
   overviewValue: { ...BIP_COLORS.overviewValue, neutral: WHITE },
+};
+
+/**
+ * Preference colours: equal-weight, contrasting and value-neutral (no red/green,
+ * no highlighted favourite). Left periwinkle, quiet silver middle, right teal-blue.
+ */
+const PREF = {
+  against: { hex: "#8b9bf5", rgb: [139, 155, 245] as const },
+  neutral: { hex: "#cbd2dc", rgb: [203, 210, 220] as const },
+  approve: { hex: "#38bdcc", rgb: [56, 189, 204] as const },
+};
+const prefBase = { against: PREF.against.hex, neutral: PREF.neutral.hex, approve: PREF.approve.hex };
+const PREFERENCE_COLORS: Record<StanceColorSurface, Record<StanceKey, string>> = {
+  base: prefBase,
+  ring: {
+    against: "rgba(139, 155, 245, 0.9)",
+    neutral: "rgba(203, 210, 220, 0.9)",
+    approve: "rgba(56, 189, 204, 0.9)",
+  },
+  header: prefBase,
+  word: prefBase,
+  overviewStar: prefBase,
+  overviewSwatch: prefBase,
+  overviewValue: prefBase,
+};
+
+const PALETTES: Record<StancePaletteId, Record<StanceColorSurface, Record<StanceKey, string>>> = {
+  bip: BIP_COLORS,
+  topic: TOPIC_COLORS,
+  preference: PREFERENCE_COLORS,
+};
+
+/** RGB triples for soft canvas zones (legacy anchor zones). */
+const ZONE_RGB: Record<StancePaletteId, Record<StanceKey, readonly [number, number, number]>> = {
+  bip: { against: [220, 38, 38], neutral: [156, 163, 175], approve: [34, 197, 94] },
+  topic: { against: [220, 38, 38], neutral: [156, 163, 175], approve: [34, 197, 94] },
+  preference: { against: PREF.against.rgb, neutral: PREF.neutral.rgb, approve: PREF.approve.rgb },
+};
+
+/** Toolbar chip classes per palette (see index.css `.stanceSeg--*`). */
+const CHIP_CLASSES: Record<Exclude<StancePaletteId, "topic">, Record<StanceKey, string>> = {
+  bip: { against: "stanceSeg--red", neutral: "stanceSeg--gray", approve: "stanceSeg--green" },
+  preference: { against: "stanceSeg--periwinkle", neutral: "stanceSeg--silver", approve: "stanceSeg--teal" },
 };
 
 const BIP_PRESENTATION: ProposalPresentation = {
@@ -190,7 +251,10 @@ const GENERIC_TOPIC_PRESENTATION: ProposalPresentation = {
   neutralChipClass: "stanceSeg--white",
 };
 
-type ProposalLike = { id?: unknown; bipNumber?: number | null } | null | undefined;
+type ProposalLike =
+  | { id?: unknown; bipNumber?: number | null; presentation?: ProposalPresentation | null }
+  | null
+  | undefined;
 
 function presentationKind(proposal: ProposalLike): "bip" | "topic" {
   if (!proposal) return "bip";
@@ -199,8 +263,141 @@ function presentationKind(proposal: ProposalLike): "bip" | "topic" {
 
 export function getProposalPresentation(proposal: ProposalLike): ProposalPresentation {
   if (presentationKind(proposal) === "bip") return BIP_PRESENTATION;
+  // Server-held wording for this caller's catalog entry (already sanitized).
+  if (proposal?.presentation && proposal.presentation.kind === "topic") return proposal.presentation;
   const id = String(proposal?.id ?? "").trim().toLowerCase();
   return TOPIC_PRESENTATIONS[id] ?? GENERIC_TOPIC_PRESENTATION;
+}
+
+export function stancePaletteId(proposal: ProposalLike): StancePaletteId {
+  if (presentationKind(proposal) === "bip") return "bip";
+  return getProposalPresentation(proposal).palette ?? "topic";
+}
+
+/** Toolbar chip class for an answer of this proposal. */
+export function stanceChipClass(proposal: ProposalLike, stance: StanceKey): string {
+  const palette = stancePaletteId(proposal);
+  if (palette === "topic") {
+    return stance === "neutral" ? getProposalPresentation(proposal).neutralChipClass : CHIP_CLASSES.bip[stance];
+  }
+  return CHIP_CLASSES[palette][stance];
+}
+
+/** RGB of a soft canvas zone for this answer. */
+export function stanceZoneRgb(proposal: ProposalLike, stance: StanceKey): readonly [number, number, number] {
+  return ZONE_RGB[stancePaletteId(proposal)][stance];
+}
+
+/** Identity mark for an answer, when the question has one. */
+export function stanceMark(proposal: ProposalLike, stance: unknown): ProposalMarkKey | null {
+  const key = normalizeStanceKey(stance);
+  return key ? getProposalPresentation(proposal).marks?.[key] ?? null : null;
+}
+
+/** Word for one recorded answer: "stance" unless the question says otherwise. */
+export function answerNoun(proposal: ProposalLike): string {
+  return getProposalPresentation(proposal).answerNoun || "stance";
+}
+
+const MARK_KEYS: ReadonlySet<string> = new Set<ProposalMarkKey>(["hash-stone", "waymarker"]);
+const STANCE_KEYS: readonly StanceKey[] = ["against", "neutral", "approve"];
+
+function cleanText(raw: unknown, max: number): string | null {
+  if (typeof raw !== "string") return null;
+  const t = raw.replace(/\s+/g, " ").trim();
+  return t && t.length <= max ? t : null;
+}
+
+function cleanHttpsUrl(raw: unknown): string | null {
+  const t = cleanText(raw, 400);
+  if (!t) return null;
+  try {
+    const u = new URL(t);
+    return u.protocol === "https:" && !u.username && !u.password ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Validate server-held presentation for a topic. Text is used only as text;
+ * palette and marks must name entries of the fixed sets above; links must be
+ * HTTPS. Anything malformed rejects the whole object (generic wording is used).
+ */
+export function sanitizeServerPresentation(raw: unknown): ProposalPresentation | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const question = cleanText(r.question, 240);
+  const answer = cleanText(r.answer_noun, 32);
+  if (!question || !answer || r.palette !== "preference") return null;
+  const rawLabels = (r.labels && typeof r.labels === "object" ? r.labels : {}) as Record<string, unknown>;
+  const labels = {} as Record<StanceKey, StanceLabel>;
+  for (const key of STANCE_KEYS) {
+    const l = (rawLabels[key] && typeof rawLabels[key] === "object" ? rawLabels[key] : {}) as Record<string, unknown>;
+    const full = cleanText(l.full, 48);
+    const short = cleanText(l.short, 32);
+    if (!full || !short) return null;
+    labels[key] = { full, short };
+  }
+  const marks: Partial<Record<StanceKey, ProposalMarkKey>> = {};
+  const rawMarks = (r.marks && typeof r.marks === "object" ? r.marks : {}) as Record<string, unknown>;
+  for (const key of STANCE_KEYS) {
+    const m = rawMarks[key];
+    if (m == null) continue;
+    if (typeof m !== "string" || !MARK_KEYS.has(m)) return null;
+    marks[key] = m as ProposalMarkKey;
+  }
+  const blocks = (list: unknown, max: number) => {
+    if (list == null) return [];
+    if (!Array.isArray(list) || list.length > max) return null;
+    const out: ProposalContextBlock[] = [];
+    for (const b of list) {
+      const heading = cleanText((b as Record<string, unknown>)?.heading, 80);
+      const body = cleanText((b as Record<string, unknown>)?.body, 900);
+      if (!heading || !body) return null;
+      out.push({ heading, body });
+    }
+    return out;
+  };
+  const context = blocks(r.context, 6);
+  if (!context) return null;
+  const comparison: ProposalComparisonBlock[] = [];
+  if (r.comparison != null) {
+    if (!Array.isArray(r.comparison) || r.comparison.length > 2) return null;
+    const plain = blocks(r.comparison, 2);
+    if (!plain) return null;
+    for (let i = 0; i < plain.length; i += 1) {
+      const stance = normalizeStanceKey((r.comparison[i] as Record<string, unknown>)?.stance);
+      if (!stance || stance === "neutral") return null;
+      comparison.push({ stance, ...plain[i]! });
+    }
+  }
+  const sources: ProposalSourceLink[] = [];
+  if (r.sources != null) {
+    if (!Array.isArray(r.sources) || r.sources.length > 6) return null;
+    for (const src of r.sources) {
+      const label = cleanText((src as Record<string, unknown>)?.label, 120);
+      const href = cleanHttpsUrl((src as Record<string, unknown>)?.href);
+      if (!label || !href) return null;
+      sources.push({ label, href });
+    }
+  }
+  const scope = r.scope == null ? undefined : cleanText(r.scope, 900);
+  if (scope === null) return null;
+  return {
+    kind: "topic",
+    noun: "question",
+    answerNoun: answer,
+    labels,
+    neutralChipClass: CHIP_CLASSES.preference.neutral,
+    palette: "preference",
+    marks,
+    question,
+    ...(scope ? { scope } : {}),
+    comparison,
+    context,
+    sources,
+  };
 }
 
 export function normalizeStanceKey(value: unknown): StanceKey | null {
@@ -238,13 +435,11 @@ export function stanceShortLabels(proposal: ProposalLike): Record<StanceKey, str
 export function stanceColor(proposal: ProposalLike, stance: unknown, surface: StanceColorSurface = "base"): string {
   const key = normalizeStanceKey(stance);
   if (!key) return UNSET_STANCE_COLOR;
-  const table = presentationKind(proposal) === "bip" ? BIP_COLORS : TOPIC_COLORS;
-  return table[surface][key];
+  return PALETTES[stancePaletteId(proposal)][surface][key];
 }
 
 export function stanceColors(proposal: ProposalLike, surface: StanceColorSurface = "base"): Record<StanceKey, string> {
-  const table = presentationKind(proposal) === "bip" ? BIP_COLORS : TOPIC_COLORS;
-  return { ...table[surface] };
+  return { ...PALETTES[stancePaletteId(proposal)][surface] };
 }
 
 /** Noun used in generic copy: "proposal" for BIPs, "question" for topics. */

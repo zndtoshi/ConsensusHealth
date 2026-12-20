@@ -11,13 +11,47 @@ export type ProposalThemeKey =
   | "nebula-cyan"
   | "nebula-violet"
   | "nebula-yellow"
-  | "nebula-blue";
+  | "nebula-blue"
+  | "nebula-silver";
 
 /** A numbered BIP, or an open question / topic that has no BIP number. */
 export type ProposalKind = "bip" | "topic";
 
 /** Validated proposal lifecycle — never apply arbitrary DB strings to UI/access. */
 export type ProposalStatus = "final" | "ongoing" | "draft";
+
+/** Stance keys as stored canonically (the API also accepts "support" for approve). */
+export type PresentationStanceKey = "against" | "neutral" | "approve";
+
+/**
+ * Validated colour palette for a question's answers. The frontend owns the
+ * actual colours; the server only names one of these keys.
+ */
+export type PresentationPaletteKey = "preference";
+
+/** Validated identity-mark keys; the frontend owns the drawings. */
+export type PresentationMarkKey = "hash-stone" | "waymarker";
+
+/**
+ * Server-held wording for a question whose text must not ship in the public
+ * frontend bundle (an admin-only draft). It is sent ONLY inside the catalog
+ * entry of a caller allowed to open that proposal, and is rendered as text.
+ */
+export type ProposalPresentationDto = {
+  /** Word used for one recorded answer in this question ("preference"). */
+  answer_noun: string;
+  question: string;
+  palette: PresentationPaletteKey;
+  labels: Record<PresentationStanceKey, { full: string; short: string }>;
+  marks: Partial<Record<PresentationStanceKey, PresentationMarkKey>>;
+  /** Shared paragraph shown above the paired comparison. */
+  scope: string;
+  /** Paired, equally weighted descriptions (left answer first). */
+  comparison: Array<{ stance: PresentationStanceKey; heading: string; body: string }>;
+  context: Array<{ heading: string; body: string }>;
+  /** HTTPS links only. */
+  sources: Array<{ label: string; href: string }>;
+};
 
 export type ProposalSeedConfig = {
   id: ProposalId;
@@ -33,6 +67,8 @@ export type ProposalSeedConfig = {
   status: ProposalStatus;
   themeKey: ProposalThemeKey;
   emptyMessage: string;
+  /** Server-held presentation; see ProposalPresentationDto. */
+  presentation?: ProposalPresentationDto;
 };
 
 /**
@@ -124,6 +160,61 @@ export const PROPOSAL_SEEDS: ProposalSeedConfig[] = [
     status: "ongoing",
     themeKey: "nebula-yellow",
     emptyMessage: "Be the first to map this consensus galaxy.",
+  },
+  {
+    // Private draft: only the privileged editor can discover, open or answer it.
+    id: "hashstone-waystone",
+    bipNumber: null,
+    shortName: "Hashstone or Waystone?",
+    title: "Hashstone or Waystone?",
+    description: "Which Bitcoin signature upgrade do you prefer?",
+    order: 5,
+    enabled: true,
+    adminOnly: true,
+    status: "draft",
+    themeKey: "nebula-silver",
+    emptyMessage: "No preferences recorded yet.",
+    presentation: {
+      answer_noun: "preference",
+      question: "Which Bitcoin signature upgrade do you prefer?",
+      palette: "preference",
+      labels: {
+        against: { full: "Hashstone", short: "Hashstone" },
+        neutral: { full: "No preference yet", short: "No preference yet" },
+        approve: { full: "Waystone", short: "Waystone" },
+      },
+      marks: { against: "hash-stone", approve: "waymarker" },
+      scope:
+        "Both drafts propose P2MR, a new output that commits to its spending rules through a hash, and both would add P-521 signatures and SHRINCS hash-based signatures. They differ in how the new output combines key types.",
+      comparison: [
+        {
+          stance: "against",
+          heading: "Hashstone",
+          body:
+            "Its developers prioritize minimal change and flexibility for wallets and users. Today's secp256k1 signatures can be used on their own in the new output, and additional signatures can be combined in script.",
+        },
+        {
+          stance: "approve",
+          heading: "Waystone",
+          body:
+            "Its developers want adopting the new output to move beyond relying only on today's curve. Key-type combinations are built in: P-521, SHRINCS or both, optionally with an additional secp256k1 signature, but not secp256k1 on its own. The current draft drops the mandatory Tripwire backup to ease adoption.",
+        },
+      ],
+      context: [
+        {
+          heading: "Keep in mind",
+          body:
+            "Both are proposals, not active rules. Neither is a coin freeze, and neither would force existing coins to migrate. “No preference yet” is a recorded answer, not a vote for either draft.",
+        },
+      ],
+      sources: [
+        { label: "Hashstone (hashstone.org)", href: "https://hashstone.org/" },
+        {
+          label: "Waystone proposal (Delving Bitcoin)",
+          href: "https://delvingbitcoin.org/t/waystone-bitcoin-cryptography-upgrade-proposal/3789",
+        },
+      ],
+    },
   },
 ];
 
@@ -219,6 +310,8 @@ export type PublicProposalDto = {
   status: ProposalStatus;
   theme_key: ProposalThemeKey;
   empty_message: string;
+  /** Present only for a proposal with server-held wording, and only to callers allowed to open it. */
+  presentation?: ProposalPresentationDto;
 };
 
 export function isValidThemeKey(raw: unknown): raw is ProposalThemeKey {
@@ -227,6 +320,7 @@ export function isValidThemeKey(raw: unknown): raw is ProposalThemeKey {
     raw === "nebula-cyan" ||
     raw === "nebula-violet" ||
     raw === "nebula-yellow" ||
-    raw === "nebula-blue"
+    raw === "nebula-blue" ||
+    raw === "nebula-silver"
   );
 }
