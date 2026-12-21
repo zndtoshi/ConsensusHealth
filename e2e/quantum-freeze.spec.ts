@@ -1,7 +1,5 @@
 /**
- * Quantum coin-freeze topic (/topic/quantum-freeze) and homepage/login-return
- * behaviour: real API + built dist + Postgres (mock OAuth). The homepage (`/`)
- * is the "Hashstone or Waystone?" question; Coin freeze is opened explicitly.
+ * Quantum coin-freeze landing topic: real API + built dist + Postgres (mock OAuth).
  * Runs after launch-backend.spec.ts (alphabetical), which never answers the topic,
  * so the topic galaxy starts empty here on a fresh CI database.
  */
@@ -22,9 +20,6 @@ import {
 
 const REAL = process.env.E2E_REAL_BACKEND === "1";
 const TOPIC = "quantum-freeze";
-const TOPIC_PATH = `/topic/${TOPIC}`;
-const HOME = "hashstone-waystone";
-const HOME_TITLE = "Hashstone or Waystone?";
 const V2_KEY = "consensushealth:loginReturn:v2";
 const V1_KEY = "consensushealth:loginReturn:v1";
 const MARKER = "consensushealth_login_return";
@@ -82,16 +77,9 @@ async function headerTitle(page: Page) {
   return page.locator(".galaxyHeaderNav__current");
 }
 
-/** The homepage: `/` shows the landing question (no redirect). */
 async function expectLanding(page: Page) {
-  await expect(await headerTitle(page)).toHaveText(HOME_TITLE, { timeout: 30_000 });
-  expect(new URL(page.url()).pathname).toBe("/");
-}
-
-/** Coin freeze opened explicitly by its own path. */
-async function expectCoinFreeze(page: Page) {
   await expect(await headerTitle(page)).toHaveText("Coin freeze", { timeout: 30_000 });
-  expect(new URL(page.url()).pathname).toBe(TOPIC_PATH);
+  expect(new URL(page.url()).pathname).toBe("/");
 }
 
 async function seedSnapshot(page: Page, snap: unknown, key = V2_KEY) {
@@ -185,16 +173,16 @@ test.describe("Q1 — landing on / (signed out)", () => {
   }
 
   for (const vp of VIEWPORTS) {
-    test(`/ opens the homepage question without overview/Coin freeze/BIP110 flash at ${vp.name}`, async ({ page }) => {
+    test(`/ opens the freeze question without overview/BIP110 flash at ${vp.name}`, async ({ page }) => {
       await page.setViewportSize({ width: vp.width, height: vp.height });
       await installViewRecorder(page);
       await page.goto("/");
       await expectLanding(page);
-      await expect(page.locator(".galaxyHeaderNav__description")).toHaveText("Which Bitcoin signature upgrade do you prefer?");
-      await expect(page).toHaveTitle(`Consensus Health · ${HOME_TITLE}`);
+      await expect(page.locator(".galaxyHeaderNav__description")).toHaveText("Freeze coins to prevent quantum theft?");
+      await expect(page).toHaveTitle("Consensus Health · Coin freeze");
       const s = await seen(page);
       expect(s.overview).toBe(false);
-      expect(s.headers).toEqual([HOME_TITLE]);
+      expect(s.headers).toEqual(["Coin freeze"]);
       expect(s.stancePosts).toBe(0);
       expect((await fetchMe(page)).body).toBeNull();
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -208,8 +196,8 @@ test.describe("Q1 — landing on / (signed out)", () => {
   ]) {
     test(`About-this-question disclosure stays inside a ${vp.width}px viewport`, async ({ page }) => {
       await page.setViewportSize(vp);
-      await page.goto(TOPIC_PATH);
-      await expectCoinFreeze(page);
+      await page.goto("/");
+      await expectLanding(page);
       const toggle = page.locator(".galaxyHeaderNav__topicInfoToggle");
       await expect(toggle).toHaveAttribute("aria-label", "About this question: Coin freeze");
       await toggle.focus();
@@ -335,7 +323,7 @@ test.describe("Q3 — abandoned, stale, legacy, malformed and cross-tab snapshot
     ["future", (now) => snapshotFor("/bip/54", "proposal", "bip54", ATTEMPT_A, now + 60 * 60 * 1000)],
     ["mismatched proposal", () => snapshotFor("/bip/54", "proposal", "bip110")],
     ["protocol-relative path", () => snapshotFor("//evil.example", "proposal", "bip54")],
-    ["absolute URL", () => snapshotFor("https://evil.example/", "landing", HOME)],
+    ["absolute URL", () => snapshotFor("https://evil.example/", "landing", TOPIC)],
     ["unknown route", () => snapshotFor("/bip/999", "proposal", "bip999")],
     ["malformed JSON", () => "{not json"],
     ["legacy v1 under v1 key", (now) => ({ ts: now, accounts: [{ handle: "x" }], selectedHandle: null }), V1_KEY],
@@ -359,7 +347,7 @@ test.describe("Q4 — answering the question", () => {
   for (const width of [320, 390]) {
     test(`answer labels fit a ${width}px phone without the legal notice`, async ({ page }, testInfo) => {
       await page.setViewportSize({ width, height: 844 });
-      await mockOAuthLogin(page, { e2eUser: `qf_labels_${width}`, path: TOPIC_PATH });
+      await mockOAuthLogin(page, { e2eUser: `qf_labels_${width}`, path: "/" });
       const dialog = await ensureStanceChoiceDialogOpen(page);
       await expect(dialog.getByRole("button", { name: "Got it", exact: true })).toHaveCount(0);
       for (const name of ["Never freeze", "Undecided", "Freeze vulnerable coins"]) {
@@ -376,7 +364,7 @@ test.describe("Q4 — answering the question", () => {
 
   test("no answer is recorded without an explicit Save; card opens with nothing selected", async ({ page }) => {
     await installViewRecorder(page);
-    await mockOAuthLogin(page, { e2eUser: "qf_nosave", path: TOPIC_PATH });
+    await mockOAuthLogin(page, { e2eUser: "qf_nosave", path: "/" });
     const dialog = await ensureStanceChoiceDialogOpen(page);
     await expect(dialog.getByRole("group", { name: "Answer options" })).toBeVisible();
     await expect(dialog.getByRole("button", { name: "Got it", exact: true })).toHaveCount(0);
@@ -396,7 +384,7 @@ test.describe("Q4 — answering the question", () => {
   test("first-time Undecided is saved for the topic only, renders white, and never touches BIP110 mirrors", async ({
     page,
   }) => {
-    await mockOAuthLogin(page, { e2eUser: "qf_dontknow", path: TOPIC_PATH });
+    await mockOAuthLogin(page, { e2eUser: "qf_dontknow", path: "/" });
     const dialog = await ensureStanceChoiceDialogOpen(page);
     const colors = await dialog.evaluate((el) => {
       const out: Record<string, string> = {};
@@ -475,7 +463,7 @@ test.describe("Q4 — answering the question", () => {
   }) => {
     const user = "qf_change";
     const handle = e2eHandleForUser(user);
-    await mockOAuthLogin(page, { e2eUser: user, path: TOPIC_PATH });
+    await mockOAuthLogin(page, { e2eUser: user, path: "/" });
     const bip54Before = await page.evaluate(async () => (await fetch("/api/stance-history?proposal=bip54&limit=50")).json());
 
     await saveStanceViaUi(page, "Never freeze");
@@ -556,7 +544,7 @@ test.describe("Q4 — answering the question", () => {
 test.describe("Q5 — navigation", () => {
   test.use({ reducedMotion: "reduce" });
 
-  test("dropdown lists both topics, all four BIPs and the overview, and reaches every question", async ({ page }) => {
+  test("dropdown lists the topic, all four BIPs and the overview, and reaches every question", async ({ page }) => {
     await page.goto("/");
     await expectLanding(page);
     // Background galaxy shortcuts were removed (owner, 2026-12-07): the dropdown
@@ -565,9 +553,9 @@ test.describe("Q5 — navigation", () => {
 
     await page.locator(".galaxyHeaderNav__trigger").click();
     const options = page.getByRole("listbox", { name: "Proposals and questions" }).getByRole("option");
-    await expect(options).toHaveCount(7);
+    await expect(options).toHaveCount(6);
     const texts = await options.evaluateAll((els) => els.map((e) => e.querySelector("strong")?.textContent));
-    expect(texts).toEqual(["All proposals", HOME_TITLE, "Coin freeze", "BIP110", "BIP54", "BIP448", "BIP460"]);
+    expect(texts).toEqual(["All proposals", "Coin freeze", "BIP110", "BIP54", "BIP448", "BIP460"]);
     await options.filter({ hasText: "BIP110" }).click();
     await page.waitForURL((u) => u.pathname === "/bip/110");
     await expect(await headerTitle(page)).toHaveText("BIP110");
@@ -587,11 +575,10 @@ test.describe("Q5 — navigation", () => {
     await page.goto("/overview");
     const overview = page.getByRole("region", { name: "Consensus Overview" });
     await expect(overview).toBeVisible({ timeout: 30_000 });
-    // Catalog order: the homepage question first, then Coin freeze.
-    await expect(overview.locator(".consensusOverviewCard").first()).toContainText(HOME_TITLE);
-    const coinCard = overview.locator(".consensusOverviewCard").filter({ hasText: "Coin freeze" });
-    await expect(coinCard).toContainText("Undecided");
-    await coinCard.click();
+    const firstCard = overview.locator(".consensusOverviewCard").first();
+    await expect(firstCard).toContainText("Coin freeze");
+    await expect(firstCard).toContainText("Undecided");
+    await firstCard.click();
     await page.waitForURL((u) => u.pathname === `/topic/${TOPIC}`);
 
     await page.goto("/bip/54");
@@ -606,7 +593,7 @@ test.describe("Q5 — navigation", () => {
 
     for (const p of ["/foo", "/bip/999", "/topic/nope"]) {
       await page.goto(p);
-      await expect(await headerTitle(page)).toHaveText(HOME_TITLE, { timeout: 30_000 });
+      await expect(await headerTitle(page)).toHaveText("Coin freeze", { timeout: 30_000 });
     }
   });
 

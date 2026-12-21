@@ -136,41 +136,42 @@ async function markSeenFar(page: Page, proposal: string) {
 test.describe("new stances on every galaxy (desktop)", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
-  test("comparison flight keeps cloud colors; only the two named clouds stay labeled", async ({ page }) => {
-    await page.addInitScript(() => {
-      const flight = new Map<string, string>();
-      const titles = new Set<string>();
-      Object.assign(window, { flight, titles });
-      new MutationObserver(() => {
-        for (const el of document.querySelectorAll<HTMLElement>(".newStancesFlightAvatar")) {
-          flight.set(el.dataset.xUserId!, getComputedStyle(el).borderTopColor);
-        }
-      }).observe(document, { childList: true, subtree: true });
-      const p = CanvasRenderingContext2D.prototype;
-      const fill = p.fillText;
-      p.fillText = function (...args) {
-        if (this.canvas.isConnected && this.canvas.style.touchAction === "none" &&
-            ["Hashstone", "No preference yet", "Waystone"].includes(args[0])) titles.add(args[0]);
-        return fill.apply(this, args);
-      };
+  test("paused comparison: its stored arrivals stay hidden; a stale link opens Coin freeze's own intro", async ({ page }) => {
+    // Stored preferences for the paused comparison exist (seeded above), but no
+    // request, intro, avatar or label of that galaxy may appear anywhere.
+    const PAUSED = "hashstone-waystone";
+    const pausedRequests: string[] = [];
+    page.on("request", (r) => {
+      // The stale-bookmark navigation itself is not a fetch of the paused galaxy.
+      if (r.isNavigationRequest() && r.frame() === page.mainFrame()) return;
+      if (decodeURIComponent(r.url()).includes(PAUSED)) pausedRequests.push(r.url());
     });
-    await page.goto("/topic/hashstone-waystone");
-    const colors = ["rgb(139, 155, 245)", "rgb(203, 210, 220)", "rgb(56, 189, 204)"];
-    const ids = SEEDS.flatMap((s, i) => s.p === "hashstone-waystone" ? [xid(i)] : []);
-    await expect.poll(() => page.evaluate(keys => keys.map(k =>
-      (window as unknown as { flight: Map<string, string> }).flight.get(k)), ids),
-      { timeout: 20_000 }).toEqual(colors);
-    await expect(heading(page)).toHaveCount(0, { timeout: 20_000 });
-    const titles = () => page.evaluate(() =>
-      [...(window as unknown as { titles: Set<string> }).titles].sort());
-    await expect.poll(titles).toEqual(["Hashstone", "Waystone"]);
-    // Force a fresh frame after the intro and the usual four-second fade window.
-    await page.evaluate(() => (window as unknown as { titles: Set<string> }).titles.clear());
-    await page.mouse.move(720, 450);
-    await page.mouse.wheel(0, -40);
-    await expect.poll(titles).toEqual(["Hashstone", "Waystone"]);
-    await page.reload();
-    await expect.poll(titles).toEqual(["Hashstone", "Waystone"]);
+    await page.addInitScript(() => {
+      const flown = new Set<string>();
+      Object.assign(window, { flown });
+      new MutationObserver(() => {
+        for (const el of document.querySelectorAll<HTMLElement>(".newStancesFlightAvatar")) flown.add(el.dataset.xUserId!);
+      }).observe(document, { childList: true, subtree: true });
+    });
+    await page.goto(`/topic/${PAUSED}`);
+    await expect(page.locator(".galaxyHeaderNav__current")).toHaveText("Coin freeze", { timeout: 30_000 });
+    // Coin freeze's own unseen arrivals play; the comparison's never do.
+    const played = await playedIntro(page);
+    expect([...played].sort()).toEqual([...QF_HANDLES].sort());
+    const flown = await page.evaluate(() => [...(window as unknown as { flown: Set<string> }).flown]);
+    const pausedIds = SEEDS.flatMap((s, i) => (s.p === PAUSED ? [xid(i)] : []));
+    expect(flown.length).toBeGreaterThan(0);
+    expect(flown.filter((id) => pausedIds.includes(id))).toEqual([]);
+    await expect(page.getByText(/Hashstone|Waystone|No preference yet/)).toHaveCount(0);
+    expect(pausedRequests).toEqual([]);
+    // The server refuses its arrivals feed like any unavailable id; the rows are kept.
+    const feed = await page.request.get(`/api/stances/new?proposal=${PAUSED}`);
+    expect([feed.status(), (await feed.json()).error]).toEqual([400, "unknown_proposal"]);
+    const { rows } = await pool.query(
+      `SELECT COUNT(*)::int AS n FROM user_proposal_stances WHERE proposal_id = $1 AND x_user_id = ANY($2)`,
+      [PAUSED, pausedIds]
+    );
+    expect(rows[0].n).toBe(3);
   });
 
   test("first visit, no-new return, independent markers per galaxy, later event", async ({ page }, testInfo) => {

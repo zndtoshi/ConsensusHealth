@@ -282,7 +282,13 @@ test("intro avatar entrance scales and fades with stagger", () => {
   assert.equal(reduced.scale, 1);
 });
 
+import { getProposalSeedById } from "../../server/src/proposalCatalog.js";
+import { sanitizeServerPresentation } from "../config/proposalPresentation.js";
+
+const PREFERENCE = sanitizeServerPresentation(getProposalSeedById("hashstone-waystone")?.presentation);
+
 test("intro stance aura uses graph stance colors", () => {
+  assert.ok(PREFERENCE);
   assert.equal(introStanceAura("against").border, "#ef4444");
   assert.equal(introStanceAura("approve").border, "#22c55e");
   assert.equal(introStanceAura("neutral").border, "#9ca3af");
@@ -290,7 +296,8 @@ test("intro stance aura uses graph stance colors", () => {
   for (const [stance, color] of [
     ["against", "#8b9bf5"], ["neutral", "#cbd2dc"], ["approve", "#38bdcc"],
   ] as const) {
-    const aura = introStanceAura(stance, { id: "hashstone-waystone" });
+    // A preference question's server-held palette (as its catalog entry carries it).
+    const aura = introStanceAura(stance, { id: "preference-question", bipNumber: null, presentation: PREFERENCE });
     assert.equal(aura.border, color);
     assert.ok(aura.fill.startsWith(color));
     assert.ok(aura.glow.startsWith(color));

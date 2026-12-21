@@ -95,19 +95,20 @@ export const CONSENSUS_UNIVERSE_ADVISORY_LOCK_KEY = 0x4348_554e; // "CHUN"
 
 export const CONSENSUS_UNIVERSE_MIGRATION_VERSION = "2026-07-consensus-universe-v1";
 
-/** Production catalog seeds. The homepage question comes first. */
+/** Production catalog seeds. Coin freeze (the frontend landing galaxy) is ordered first. */
 const PRODUCTION_PROPOSAL_SEEDS: ProposalSeedConfig[] = [
   {
-    // Public homepage question (the frontend landing galaxy). Published from
-    // the former private draft with the same id: boot seed sync promotes the
-    // existing row in place, keeping every recorded preference.
+    // Paused (owner, 2026-12-21): disabled for everyone, including the admin.
+    // Boot seed sync writes `enabled = FALSE` to the existing row; its recorded
+    // preferences, history, explanations and this editorial content are kept.
+    // Setting `enabled: true` again restores it unchanged.
     id: "hashstone-waystone",
     bipNumber: null,
     shortName: "Hashstone or Waystone?",
     title: "Hashstone or Waystone?",
     description: "Which Bitcoin signature upgrade do you prefer?",
-    order: 0,
-    enabled: true,
+    order: 5,
+    enabled: false,
     adminOnly: false,
     status: "ongoing",
     themeKey: "nebula-silver",
@@ -168,7 +169,7 @@ const PRODUCTION_PROPOSAL_SEEDS: ProposalSeedConfig[] = [
     shortName: "Coin freeze",
     title: "Coin freeze",
     description: "Freeze coins to prevent quantum theft?",
-    order: 1,
+    order: 0,
     enabled: true,
     adminOnly: false,
     status: "ongoing",
@@ -181,7 +182,7 @@ const PRODUCTION_PROPOSAL_SEEDS: ProposalSeedConfig[] = [
     shortName: "BIP110",
     title: "BIP-110",
     description: "Reduced Data Temporary Softfork",
-    order: 2,
+    order: 1,
     enabled: true,
     adminOnly: false,
     status: "final",
@@ -194,7 +195,7 @@ const PRODUCTION_PROPOSAL_SEEDS: ProposalSeedConfig[] = [
     shortName: "BIP54",
     title: "BIP-54",
     description: "Consensus Cleanup — fixes long-standing consensus vulnerabilities",
-    order: 3,
+    order: 2,
     enabled: true,
     adminOnly: false,
     status: "ongoing",
@@ -208,7 +209,7 @@ const PRODUCTION_PROPOSAL_SEEDS: ProposalSeedConfig[] = [
     title: "BIP-448",
     description:
       "Taproot-native rebindable transactions and covenant building blocks for scalable payment protocols",
-    order: 4,
+    order: 3,
     enabled: true,
     adminOnly: false,
     status: "ongoing",
@@ -222,7 +223,7 @@ const PRODUCTION_PROPOSAL_SEEDS: ProposalSeedConfig[] = [
     title: "BIP-460",
     description:
       "Cross-Input Signature Aggregation — improves transaction efficiency and can strengthen privacy by aggregating signatures across inputs",
-    order: 5,
+    order: 4,
     enabled: true,
     adminOnly: false,
     status: "ongoing",
@@ -340,6 +341,15 @@ export function tryResolveProposalId(raw: unknown): ProposalId | null {
 
 export function listEnabledProposalSeeds(): ProposalSeedConfig[] {
   return [...PROPOSAL_SEEDS].filter((p) => p.enabled).sort((a, b) => a.order - b.order);
+}
+
+/**
+ * Every seed, enabled or paused, for boot catalog sync. A paused seed must be
+ * written too, so its existing row is disabled (never deleted) and re-enabled
+ * when the seed is enabled again.
+ */
+export function listProposalSeedsForSync(): ProposalSeedConfig[] {
+  return [...PROPOSAL_SEEDS].sort((a, b) => a.order - b.order);
 }
 
 /** @deprecated Prefer DB catalog; kept for unit tests and seed sync. */

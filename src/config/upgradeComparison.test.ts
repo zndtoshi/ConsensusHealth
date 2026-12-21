@@ -12,7 +12,6 @@ import {
   type ProposalApiItem,
 } from "./proposals.js";
 import {
-  HASHSTONE_WAYSTONE_PRESENTATION_DTO,
   answerNoun,
   getProposalPresentation,
   sanitizeServerPresentation,
@@ -31,7 +30,10 @@ import { toolbarStanceMeta } from "../utils/stanceChoice.js";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const seed = getProposalSeedById("hashstone-waystone");
 
-/** The catalog item exactly as GET /api/proposals sends it (now to everyone). */
+/**
+ * The catalog item exactly as GET /api/proposals would send it once the paused
+ * comparison is enabled again (today it is sent to nobody).
+ */
 function serverItem(): ProposalApiItem {
   assert.ok(seed);
   return {
@@ -70,7 +72,7 @@ function privateDraftItem(): ProposalApiItem {
     theme_key: "nebula-silver",
     empty_message: "No fixture preferences recorded yet.",
     presentation: {
-      ...JSON.parse(JSON.stringify(HASHSTONE_WAYSTONE_PRESENTATION_DTO)),
+      ...JSON.parse(JSON.stringify(seed!.presentation)),
       question: "Which fixture option do you prefer?",
       labels: {
         against: { full: "Fixture left", short: "Fixture left" },
@@ -81,13 +83,13 @@ function privateDraftItem(): ProposalApiItem {
   };
 }
 
-test("server seed: the comparison is published — enabled, public, ongoing, first, homepage", () => {
+test("server seed: the comparison is paused — disabled for everyone, editorial content kept", () => {
   assert.ok(seed);
-  assert.equal(seed.enabled, true);
+  // Disabled (hidden and denied for every session, including the admin). The
+  // remaining fields are untouched so re-enabling restores it as it was.
+  assert.equal(seed.enabled, false);
   assert.equal(seed.adminOnly, false);
   assert.equal(seed.status, "ongoing");
-  assert.equal(seed.order, 0);
-  assert.equal(LANDING_PROPOSAL_ID, "hashstone-waystone");
   assert.equal(seed.bipNumber, null);
   assert.equal(seed.title, "Hashstone or Waystone?");
   assert.equal(seed.description, "Which Bitcoin signature upgrade do you prefer?");
@@ -102,28 +104,46 @@ test("server seed: the comparison is published — enabled, public, ongoing, fir
       "https://x.com/darosior/status/2133693412654170486",
     ]
   );
+  assert.equal(LANDING_PROPOSAL_ID, "quantum-freeze");
 });
 
-test("frontend published wording equals the server seed exactly", () => {
-  assert.deepEqual(JSON.parse(JSON.stringify(HASHSTONE_WAYSTONE_PRESENTATION_DTO)), seed!.presentation);
-});
-
-test("the public startup fallback lists it first with its own wording (no generic flash)", () => {
-  const fb = FALLBACK_PROPOSALS.find((p) => p.id === "hashstone-waystone");
-  assert.ok(fb);
-  assert.equal(FALLBACK_PROPOSALS[0]!.id, "hashstone-waystone");
-  assert.equal(fb!.adminOnly, false);
-  assert.equal(fb!.status, "ongoing");
-  assert.equal(fb!.title, seed!.title);
-  assert.equal(fb!.description, seed!.description);
-  assert.equal(fb!.themeKey, seed!.themeKey);
-  assert.equal(fb!.emptyMessage, seed!.emptyMessage);
-  assert.equal(resolveLandingProposalId(FALLBACK_PROPOSALS), "hashstone-waystone");
-  assert.equal(stancePaletteId(fb), "preference");
-  assert.deepEqual(stanceLabels(fb), { against: "Hashstone", neutral: "No preference yet", approve: "Waystone" });
-  assert.deepEqual(getProposalPresentation(fb), getProposalPresentation(mapApiProposal(serverItem())));
+test("the offline fallback omits the paused comparison; startup lands on Coin freeze", () => {
+  assert.equal(FALLBACK_PROPOSALS.some((p) => p.id === "hashstone-waystone"), false);
+  assert.equal(FALLBACK_PROPOSALS[0]!.id, "quantum-freeze");
+  assert.equal(resolveLandingProposalId(FALLBACK_PROPOSALS), "quantum-freeze");
+  // No client copy of its wording: without a server entry it is an ordinary
+  // unknown topic (generic wording, no marks), never the published comparison.
+  const bare = { id: "hashstone-waystone", bipNumber: null };
+  assert.deepEqual(stanceLabels(bare), { against: "No", neutral: "Don't know", approve: "Yes" });
+  assert.equal(stancePaletteId(bare), "topic");
+  assert.equal(stanceMark(bare, "against"), null);
+  assert.equal(getProposalPresentation(bare).sources, undefined);
   // No private draft is ever in the public fallback.
   assert.equal(FALLBACK_PROPOSALS.some((p) => p.adminOnly), false);
+});
+
+test("the paused comparison's published wording and links are not bundled in the frontend", () => {
+  const srcRoot = path.resolve(here, "..");
+  const published = [
+    seed!.description,
+    seed!.presentation!.scope!,
+    ...seed!.presentation!.sources.map((s) => s.href),
+    ...seed!.presentation!.comparison!.map((c) => c.body),
+  ];
+  const offenders: string[] = [];
+  const walk = (dir: string) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) walk(full);
+      else if (/\.(t|j)sx?$/.test(e.name) && !/\.test\.(t|j)sx?$/.test(e.name)) {
+        const text = fs.readFileSync(full, "utf8");
+        for (const phrase of published) if (text.includes(phrase)) offenders.push(`${path.relative(srcRoot, full)}: ${phrase.slice(0, 40)}`);
+      }
+    }
+  };
+  walk(srcRoot);
+  assert.deepEqual(offenders, []);
+  assert.ok(published.length >= 8);
 });
 
 test("the real server payload passes the client sanitizer as a preference question", () => {
@@ -243,14 +263,10 @@ test("sanitizer rejects malformed or unsafe server wording as a whole", () => {
 });
 
 test("a rejected or absent presentation falls back to generic topic wording, never another topic's", () => {
-  // The published comparison keeps its own published wording.
-  const published = serverItem();
-  published.presentation = { palette: "nope" };
-  assert.deepEqual(stanceLabels(mapApiProposal(published)), {
-    against: "Hashstone",
-    neutral: "No preference yet",
-    approve: "Waystone",
-  });
+  // No bundled copy: the comparison itself, if ever sent malformed, is generic too.
+  const comparison = serverItem();
+  comparison.presentation = { palette: "nope" };
+  assert.deepEqual(stanceLabels(mapApiProposal(comparison)), { against: "No", neutral: "Don't know", approve: "Yes" });
   // Any other topic (e.g. a private draft) falls back to generic wording.
   const item = privateDraftItem();
   item.presentation = { palette: "nope" };

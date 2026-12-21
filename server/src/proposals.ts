@@ -12,6 +12,7 @@ import {
   CONSENSUS_UNIVERSE_MIGRATION_VERSION,
   DEFAULT_PROPOSAL_ID,
   listEnabledProposalSeeds,
+  listProposalSeedsForSync,
   privateDraftFixtureEnabled,
   PRIVATE_DRAFT_FIXTURE_ID,
   proposalKind,
@@ -68,7 +69,9 @@ export function resolveProposalAccess(opts: {
 }
 
 async function syncProposalCatalog(client: PoolClient): Promise<void> {
-  for (const p of listEnabledProposalSeeds()) {
+  // Paused seeds are upserted as `enabled = FALSE`: hidden and denied like an
+  // unknown id, with every recorded stance kept for a later re-enable.
+  for (const p of listProposalSeedsForSync()) {
     await client.query(
       `
       INSERT INTO proposals (

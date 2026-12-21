@@ -22,7 +22,7 @@ Internal notes for the multi-proposal (galaxy) data model and migrations.
 ## `DEFAULT_PROPOSAL_ID` vs. the landing galaxy
 
 - `DEFAULT_PROPOSAL_ID` is the **BIP110 compatibility identity** and must stay `"bip110"` on server and client. It gates the legacy mirror writes, the BIP110-only seed union, the legacy bare-array `/api/community` response, the legacy `/api/me.stance` field, and the default for API callers that omit `proposal`. Server code uses the explicit alias `BIP110_COMPAT_PROPOSAL_ID` at those gates.
-- The homepage (`/`) shows `LANDING_PROPOSAL_ID` (`hashstone-waystone`, "Hashstone or Waystone?"), a **frontend-only** concept in `src/config/proposals.ts`. `/`, unknown paths, `/bip/<unknown>` and `/topic/<unknown>` resolve to the landing galaxy (or the first accessible proposal if it is unavailable). The server never reads the landing id.
+- The homepage (`/`) shows `LANDING_PROPOSAL_ID` (`quantum-freeze`, "Coin freeze"), a **frontend-only** concept in `src/config/proposals.ts`. `/`, unknown paths, `/bip/<unknown>` and `/topic/<unknown>` resolve to the landing galaxy (or the first accessible proposal if it is unavailable). The server never reads the landing id.
 - Never point `DEFAULT_PROPOSAL_ID` at the landing topic: mirror writes and seed unions would move to the wrong galaxy.
 
 ## Migration behavior
@@ -87,16 +87,17 @@ Internal notes for the multi-proposal (galaxy) data model and migrations.
 6. Access policy comes from `admin_only` / `enabled` on the proposal row (seed sync re-applies known seed values on boot).
 7. Confirm seed policy: only BIP110 unions static seed JSON; new galaxies start empty (no seeds).
 
-Frontend navigation, adjacent wrapping, distant galaxies, header labels, URL parsing, and themes derive from `/api/proposals` (accessible catalog). Invalid URLs fall back to the landing galaxy (`hashstone-waystone`), else the first accessible proposal. Coin freeze stays at `/topic/quantum-freeze`.
+Frontend navigation, adjacent wrapping, distant galaxies, header labels, URL parsing, and themes derive from `/api/proposals` (accessible catalog). Invalid URLs fall back to the landing galaxy (`quantum-freeze`), else the first accessible proposal.
 
-## Homepage comparison (`hashstone-waystone`)
+## Paused comparison (`hashstone-waystone`)
 
-`hashstone-waystone` ("Hashstone or Waystone?", "Which Bitcoin signature upgrade do you prefer?") is the public homepage question: enabled, not admin-only, `ongoing`, `bipNumber: null`, theme `nebula-silver`, display order 0 (first in the menu and overview; the other questions follow in their previous order). It was published from the former private draft with the same id. The boot seed upsert promoted the existing row in place, keeping every recorded preference, history entry and explanation, without copying or deleting anything.
+`hashstone-waystone` ("Hashstone or Waystone?") was published as the homepage question and is now **paused** (owner, 2026-12-21). Coin freeze is the homepage again. The pause is a seed change only: `enabled: false` in `server/src/proposalCatalog.ts`, display order 5. Boot seed sync writes every seed, paused ones included, so the existing row becomes `enabled = FALSE`. Nothing is deleted or migrated, and no migration version changes.
 
-- **Everyone sees it on `/`.** That includes anonymous, ordinary and admin visitors, with no redirect. It is first in `FALLBACK_PROPOSALS`, so a slow or failed startup already shows this question (never a flash of Coin freeze or BIP110). Other questions keep their deep links. `DEFAULT_PROPOSAL_ID` (BIP110 API semantics) is unchanged.
-- **Public surfaces.** Catalog, overview totals, roster, statistics, history and CSV exports are public, as for any ongoing question. Answer writes still need a signed-in account (anonymous writes get 401), and ordinary accounts can answer. Admin-only actions keep their existing gates.
-- **Wording.** The published `presentation` lives in the server seed and is mirrored in the frontend (`HASHSTONE_WAYSTONE_PRESENTATION_DTO`, `src/config/proposalPresentation.ts`) so startup has the right labels. A unit test requires the two copies to be identical, and both pass `sanitizeServerPresentation`. The answers are Hashstone / No preference yet / Waystone, in the `preference` palette, with marks on the two drafts only. There is no banner over the centre cloud and no "Both" choice.
-- **Sitemap.** It includes `/topic/hashstone-waystone`.
+- **Hidden for everyone, the admin included.** It is absent from `/api/proposals`, the menu, the overview and its totals, and `/api/me`. It is also absent from the sitemap, `FALLBACK_PROPOSALS` and the share card. The frontend bundles none of its wording or links: its question, labels, comparison text and sources stay only in the server seed.
+- **Stale bookmarks.** `/topic/hashstone-waystone` is an unknown route: it opens Coin freeze (the landing galaxy) and never requests the paused galaxy's roster, statistics or arrivals.
+- **Server-enforced.** Every proposal-scoped read and write (roster, CSV exports, stats, history, playback, new arrivals, stance and explanation writes, admin edits) answers `400 unknown_proposal`, exactly as for an unknown id. The usual session and admin checks still come first.
+- **Kept data.** Recorded preferences, history and explanations stay in place, and so does the server-held editorial content.
+- **Restoring** is the same seed set back to `enabled: true`, plus the landing, fallback, sitemap and order changes it had when published. The next boot re-enables the same row with all of its data. A manual `UPDATE proposals SET enabled = TRUE` alone is reverted by the next boot's sync.
 
 ## Private admin-only drafts
 
@@ -112,7 +113,7 @@ A draft is an enabled, `admin_only`, `draft` topic, open only to the privileged 
   - palette and identity marks chosen only from fixed frontend sets.
 
   A malformed payload falls back to generic wording. The repository is public, so this keeps the text out of shipped assets, not out of source control.
-- **Answers.** Internal values stay `against` / `neutral` / `approve`. A preference question shows them left to right with its own labels (for the published comparison: Hashstone / No preference yet / Waystone), always as preferences, never as approve or against.
+- **Answers.** Internal values stay `against` / `neutral` / `approve`. A preference question shows them left to right with its own labels (for the paused comparison: Hashstone / No preference yet / Waystone), always as preferences, never as approve or against.
   - "No preference yet" is an explicit recorded answer.
   - The `preference` palette uses equal-weight periwinkle / silver / teal-blue (no red or green).
   - Original marks (hash-marked stone, standing waymarker) go with the two drafts; there is no mark, banner or caption over the centre cloud.
@@ -134,8 +135,11 @@ A draft is an enabled, `admin_only`, `draft` topic, open only to the privileged 
 - Prefer a **copied database** on a temporary Render service before production.
 - Safe code rollback: redeploy previous commit / check out `main`. Does not destroy recorded positions.
 - Older code against a database that already has the topic row: boots normally (its sync upserts only its own four BIP seeds and leaves the topic untouched). It lists the topic in `/api/proposals` but cannot open it, and `/` shows the overview again. No data is lost. To hide the topic after such a rollback (owner-authorized, non-destructive): `UPDATE proposals SET enabled = FALSE WHERE id = 'quantum-freeze';` — recorded answers are kept, and redeploying newer code re-enables it.
-- Rolling back to the private-draft release (49c08e1 and later, before publication): its seed sync turns `hashstone-waystone` back into an admin-only draft on boot. Answers are kept but hidden from everyone except the privileged editor, and `/` shows Coin freeze again. Redeploying the published code makes it public again.
-- Code older than the private draft leaves the row untouched (public and ongoing), with generic topic wording (No / Don't know / Yes). To hide it (owner-authorized, non-destructive): `UPDATE proposals SET enabled = FALSE WHERE id = 'hashstone-waystone';` keeps all answers.
+- `hashstone-waystone` and code rollback:
+  - Rolling back to the publishing release (50b3f79 up to the pause) publishes it again on boot and makes it the homepage. Its answers are kept.
+  - Rolling back to the private-draft release (49c08e1 and later, before publication) turns it into an admin-only draft on boot.
+  - Older code that does not sync it leaves the row as the last boot set it. After the pause that is disabled, so it stays hidden.
+  - Redeploying this code pauses it again. None of these steps deletes data.
 - **Never delete a `proposals` row**: `ON DELETE CASCADE` removes every recorded answer for it. Re-adding `NOT NULL` to `bip_number` is neither needed nor possible while a topic row exists.
 - Destructive data rollback: dropping `user_proposal_*` tables **destroys** BIP54/BIP448 positions and canonical BIP110 history. Do **not** drop after collecting production positions.
 

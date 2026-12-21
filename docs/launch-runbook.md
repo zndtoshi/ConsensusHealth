@@ -93,6 +93,7 @@ Minimum:
 
 - Each Vite build resolves the public landing galaxy from the frontend catalog, renders its 1200×630 PNG with Sharp and a bundled font, and places a content-versioned URL in the built HTML. Changing the default requires no separate social-card edit. No live accounts, votes or network requests participate in the build.
 - The homepage and the default galaxy's direct URL serve this preview without JavaScript. Other routes keep the generic `/og-card.png` preview. Open Graph and X tags are in the HTML source, not injected by the browser.
+- The card wears the landing question's own answer colours. A question without identity marks (such as Coin freeze) shows its three answers as coloured labels. A paused or admin-only question is never the landing galaxy, so it is never advertised.
 
 ## Browser E2E
 

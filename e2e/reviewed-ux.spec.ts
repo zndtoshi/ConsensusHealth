@@ -449,15 +449,13 @@ test.describe("no background galaxy shortcuts", () => {
         .getByRole("listbox", { name: "Proposals and questions" })
         .getByRole("option")
         .evaluateAll((els) => els.map((e) => e.querySelector("strong")?.textContent));
-      expect(texts).toEqual(["All proposals", "Hashstone or Waystone?", "Coin freeze", "BIP110", "BIP54", "BIP448", "BIP460"]);
+      expect(texts).toEqual(["All proposals", "Coin freeze", "BIP110", "BIP54", "BIP448", "BIP460"]);
       await page.keyboard.press("Escape");
       if (vp.w === 1280) {
         await page.goto("/overview");
         const overview = page.getByRole("region", { name: "Consensus Overview" });
         await expect(overview).toBeVisible({ timeout: 30_000 });
-        for (const t of ["Hashstone or Waystone?", "Coin freeze", "BIP110", "BIP54", "BIP448", "BIP460"]) {
-          await expect(overview.getByText(t).first()).toBeVisible();
-        }
+        for (const t of ["BIP110", "BIP54", "BIP448", "BIP460"]) await expect(overview.getByText(t).first()).toBeVisible();
       }
     });
   }

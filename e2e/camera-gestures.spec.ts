@@ -153,10 +153,11 @@ async function canvasBox(page: Page) {
 async function loneAvatar(page: Page) {
   await skipNewStancesIntro(page);
   await instrument(page);
-  await page.route(/\/api\/community\?proposal=hashstone-waystone(&|$)/, r => r.fulfill({
-    json: { proposal_id: "hashstone-waystone", accounts: [roster[0]] },
+  // A one-account galaxy (sparse fit) on an active public question.
+  await page.route(/\/api\/community\?proposal=quantum-freeze(&|$)/, r => r.fulfill({
+    json: { proposal_id: "quantum-freeze", accounts: [roster[0]] },
   }));
-  await page.goto("/topic/hashstone-waystone");
+  await page.goto("/topic/quantum-freeze");
   await expect.poll(async () => (await lastFull(page).catch(() => ({ imgs: [] }))).imgs.length).toBe(1);
   const avatar = (await lastFull(page)).imgs[0]!;
   const box = await canvasBox(page);

@@ -12,6 +12,7 @@ import {
   getProposalSeedById,
   privateDraftFixtureEnabled,
   PRIVATE_DRAFT_FIXTURE_ID,
+  listProposalSeedsForSync,
 } from "./proposalCatalog.js";
 import { resolveProposalAccess } from "./proposals.js";
 import fs from "node:fs";
@@ -34,17 +35,22 @@ test("tryResolveProposalId returns null for unknown ids", () => {
   assert.equal(tryResolveProposalId("bip54"), "bip54");
 });
 
-test("enabled proposals: homepage comparison first, then coin freeze, bip110/54/448/460; all public", () => {
+test("enabled proposals: coin freeze first, then bip110/54/448/460; all public; comparison paused", () => {
   const list = listEnabledProposals();
-  assert.deepEqual(
-    list.map((p) => p.id),
-    ["hashstone-waystone", "quantum-freeze", "bip110", "bip54", "bip448", "bip460"]
-  );
-  // The published comparison is public and ongoing; no production seed is admin-only
-  // (the private-draft fixture exists only in strict test mode, see below).
+  assert.deepEqual(list.map((p) => p.id), ["quantum-freeze", "bip110", "bip54", "bip448", "bip460"]);
+  // No production seed is admin-only (the private-draft fixture exists only in
+  // strict test mode, see below).
   assert.deepEqual(list.filter((p) => p.adminOnly).map((p) => p.id), []);
-  const hw = list.find((p) => p.id === "hashstone-waystone");
-  assert.deepEqual([hw?.status, hw?.bipNumber, hw?.order], ["ongoing", null, 0]);
+  // The paused comparison keeps its seed (id, wording, sources) but is disabled,
+  // and boot sync still writes it so an existing row is disabled, not deleted.
+  const hw = getProposalSeedById("hashstone-waystone");
+  assert.equal(hw?.enabled, false);
+  assert.equal(hw?.presentation?.labels.neutral.full, "No preference yet");
+  assert.ok((hw?.presentation?.sources?.length ?? 0) > 0);
+  assert.deepEqual(
+    listProposalSeedsForSync().map((p) => [p.id, p.enabled]),
+    [["quantum-freeze", true], ["bip110", true], ["bip54", true], ["bip448", true], ["bip460", true], ["hashstone-waystone", false]]
+  );
   assert.match(list.find((p) => p.id === "bip448")?.description || "", /covenant building blocks/i);
 });
 
@@ -101,7 +107,7 @@ test("quantum-freeze topic seed: no BIP number, ongoing, public, empty, blue the
   assert.equal(seed!.status, "ongoing");
   assert.equal(seed!.adminOnly, false);
   assert.equal(seed!.enabled, true);
-  assert.equal(seed!.order, 1);
+  assert.equal(seed!.order, 0);
   assert.equal(seed!.themeKey, "nebula-blue");
   assert.equal(seed!.shortName, "Coin freeze");
   assert.equal(seed!.description, "Freeze coins to prevent quantum theft?");

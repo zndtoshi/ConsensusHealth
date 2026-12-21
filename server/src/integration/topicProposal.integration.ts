@@ -13,7 +13,12 @@ import express from "express";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Pool } from "pg";
-import { ensureProposalSchema, CONSENSUS_UNIVERSE_MIGRATION_VERSION, loadAccessibleProposals } from "../proposals.js";
+import {
+  ensureProposalSchema,
+  CONSENSUS_UNIVERSE_MIGRATION_VERSION,
+  loadAccessibleProposals,
+  resolveProposalAccessAsync,
+} from "../proposals.js";
 import {
   clearSeededAccountsCache,
   createPrivacyPublicSurfacesRouter,
@@ -23,11 +28,11 @@ import { ensurePrivacySuppressionsTable } from "../privacySuppressions.js";
 import { queryConsensusOverview } from "../consensusOverview.js";
 import { deleteAuthenticatedAccount } from "../accountDeletion.js";
 import { createIsolatedSchemaPool, ensureAccountDeletionSchema, uniqueTestId } from "./helpers.js";
-import { privateDraftFixtureEnabled, PRIVATE_DRAFT_FIXTURE_ID } from "../proposalCatalog.js";
+import { getProposalSeedById, privateDraftFixtureEnabled, PRIVATE_DRAFT_FIXTURE_ID } from "../proposalCatalog.js";
 
 const TOPIC = "quantum-freeze";
-/** Homepage comparison, published from the former admin-only draft (same id). */
-const HOME = "hashstone-waystone";
+/** Paused comparison: its seed is disabled, its row and data are kept. */
+const PAUSED = "hashstone-waystone";
 
 /** Exact pre-topic production DDL for the universe tables (bip_number NOT NULL). */
 async function createLegacyUniverse(pool: Pool): Promise<void> {
@@ -144,13 +149,12 @@ test("integration: fresh database gets the topic row with NULL bip_number and no
     const rows = (
       await iso.pool.query(`SELECT id, bip_number, display_order, status, theme_key, admin_only FROM proposals WHERE enabled ORDER BY display_order`)
     ).rows;
-    assert.deepEqual(rows.map((r) => r.id), [HOME, TOPIC, "bip110", "bip54", "bip448", "bip460"]);
-    // Every production row is public; the homepage comparison starts empty and ongoing.
+    assert.deepEqual(rows.map((r) => r.id), [TOPIC, "bip110", "bip54", "bip448", "bip460"]);
+    // Every enabled production row is public. The paused comparison has a row
+    // (its id stays reserved) but it is disabled.
     assert.deepEqual(rows.filter((r) => r.admin_only).map((r) => r.id), []);
-    assert.deepEqual(
-      [rows[0].bip_number, rows[0].status, rows[0].theme_key, rows[0].admin_only],
-      [null, "ongoing", "nebula-silver", false]
-    );
+    const paused = (await iso.pool.query(`SELECT enabled, admin_only, status FROM proposals WHERE id = $1`, [PAUSED])).rows;
+    assert.deepEqual(paused, [{ enabled: false, admin_only: false, status: "ongoing" }]);
     const coin = rows.find((r) => r.id === TOPIC)!;
     assert.equal(coin.bip_number, null);
     assert.equal(coin.status, "ongoing");
@@ -159,18 +163,12 @@ test("integration: fresh database gets the topic row with NULL bip_number and no
     const answers = await iso.pool.query(`SELECT 1 FROM user_proposal_stances WHERE proposal_id = $1`, [TOPIC]);
     assert.equal(answers.rowCount, 0);
     const { items } = await loadAccessibleProposals(iso.pool, null);
-    // Anonymous, ordinary and editor callers all receive the published comparison with its wording.
+    // Anonymous, ordinary and editor callers never receive the paused comparison.
     for (const who of [null, "someone_else", "zndtoshi"]) {
-      const home = (await loadAccessibleProposals(iso.pool, who)).items.find((i) => i.id === HOME);
-      assert.equal(home?.admin_only, false, String(who));
-      assert.equal(home?.status, "ongoing", String(who));
-      assert.equal(home?.presentation?.palette, "preference", String(who));
+      const list = (await loadAccessibleProposals(iso.pool, who)).items.map((i) => i.id);
+      assert.deepEqual(list, [TOPIC, "bip110", "bip54", "bip448", "bip460"], String(who));
     }
-    assert.equal(
-      (await iso.pool.query(`SELECT 1 FROM user_proposal_stances WHERE proposal_id = $1`, [HOME])).rowCount,
-      0
-    );
-    assert.equal(items[0].id, HOME);
+    assert.equal(items[0].id, TOPIC);
     assert.equal(items[0].bip_number, null);
     assert.equal(items[0].kind, "topic");
     assert.equal(items.find((i) => i.id === TOPIC)?.kind, "topic");
@@ -250,8 +248,8 @@ test("integration: older code's catalog sync still works against the migrated da
     // Re-running the new code afterwards restores new ordering and keeps the answer.
     await ensureProposalSchema(iso.pool);
     const order = (await iso.pool.query(`SELECT id FROM proposals WHERE enabled ORDER BY display_order, id`)).rows.map((r) => r.id);
-    assert.equal(order[0], HOME);
-    assert.equal(order[1], TOPIC);
+    assert.equal(order[0], TOPIC);
+    assert.equal(order.includes(PAUSED), false);
     const still = await iso.pool.query(`SELECT stance FROM user_proposal_stances WHERE proposal_id = $1`, [TOPIC]);
     assert.equal(still.rowCount, 1);
   } finally {
@@ -259,59 +257,89 @@ test("integration: older code's catalog sync still works against the migrated da
   }
 });
 
-test("integration: boot seed sync publishes the persisted private draft in place, keeping its data", async () => {
-  const iso = await createIsolatedSchemaPool("topicpromote");
+test("integration: boot seed sync pauses the published comparison in place, keeping its data, and re-enabling restores it", async () => {
+  const iso = await createIsolatedSchemaPool("topicpause");
   try {
     await iso.pool.query(`
       CREATE TABLE community_users (x_user_id TEXT PRIMARY KEY, handle TEXT NOT NULL, stance TEXT, updated_at TIMESTAMPTZ DEFAULT now());
       CREATE TABLE stance_history (id SERIAL PRIMARY KEY, x_user_id TEXT NOT NULL, previous_stance TEXT, new_stance TEXT NOT NULL, changed_at TIMESTAMPTZ NOT NULL DEFAULT now(), changed_by TEXT);
     `);
     await ensureProposalSchema(iso.pool);
-    // State as deployed by the private-draft release: admin-only, draft, last.
+    // State as deployed by the publishing release: enabled, public, ongoing, first.
     await iso.pool.query(
-      `UPDATE proposals SET admin_only = TRUE, status = 'draft', display_order = 5 WHERE id = $1`,
-      [HOME]
+      `UPDATE proposals SET enabled = TRUE, admin_only = FALSE, status = 'ongoing', display_order = 0 WHERE id = $1`,
+      [PAUSED]
     );
     const a = uniqueTestId("pa");
     const b = uniqueTestId("pb");
     await iso.pool.query(`INSERT INTO community_users (x_user_id, handle) VALUES ($1, 'promo_a'), ($2, 'promo_b')`, [a, b]);
     await iso.pool.query(
       `INSERT INTO user_proposal_stances (x_user_id, proposal_id, stance) VALUES ($1, $3, 'against'), ($2, $3, 'neutral')`,
-      [a, b, HOME]
+      [a, b, PAUSED]
     );
     await iso.pool.query(
       `INSERT INTO user_proposal_stance_history (x_user_id, proposal_id, previous_stance, new_stance, changed_by)
        VALUES ($1, $3, NULL, 'approve', 'user'), ($1, $3, 'approve', 'against', 'user'), ($2, $3, NULL, 'neutral', 'user')`,
-      [a, b, HOME]
+      [a, b, PAUSED]
     );
     await iso.pool.query(
       `INSERT INTO user_proposal_stance_explanations (x_user_id, proposal_id, tweet_id, canonical_url, tweet_text, author_handle, stance_at_verification)
        VALUES ($1, $2, '1', 'https://x.com/promo_a/status/1', 'Why Hashstone', 'promo_a', 'against')`,
-      [a, HOME]
+      [a, PAUSED]
     );
     const snapshot = async () => ({
-      stances: (await iso.pool.query(`SELECT x_user_id, stance, updated_at FROM user_proposal_stances WHERE proposal_id = $1 ORDER BY x_user_id`, [HOME])).rows,
-      history: (await iso.pool.query(`SELECT id, x_user_id, previous_stance, new_stance, changed_at FROM user_proposal_stance_history WHERE proposal_id = $1 ORDER BY id`, [HOME])).rows,
-      explanations: (await iso.pool.query(`SELECT * FROM user_proposal_stance_explanations WHERE proposal_id = $1`, [HOME])).rows,
+      stances: (await iso.pool.query(`SELECT x_user_id, stance, updated_at FROM user_proposal_stances WHERE proposal_id = $1 ORDER BY x_user_id`, [PAUSED])).rows,
+      history: (await iso.pool.query(`SELECT id, x_user_id, previous_stance, new_stance, changed_at FROM user_proposal_stance_history WHERE proposal_id = $1 ORDER BY id`, [PAUSED])).rows,
+      explanations: (await iso.pool.query(`SELECT * FROM user_proposal_stance_explanations WHERE proposal_id = $1`, [PAUSED])).rows,
     });
     const before = await snapshot();
-    assert.equal((await loadAccessibleProposals(iso.pool, null)).items.some((i) => i.id === HOME), false);
+    assert.equal((await loadAccessibleProposals(iso.pool, null)).items[0]?.id, PAUSED);
+    const versions = async () => (await iso.pool.query(`SELECT version FROM schema_migrations ORDER BY version`)).rows;
+    const versionsBefore = await versions();
 
     // Next boot of the new code: ordinary seed sync, twice (idempotent).
     await ensureProposalSchema(iso.pool);
     await ensureProposalSchema(iso.pool);
 
-    const row = (await iso.pool.query(`SELECT admin_only, status, display_order, enabled FROM proposals WHERE id = $1`, [HOME])).rows[0];
-    assert.deepEqual(row, { admin_only: false, status: "ongoing", display_order: 0, enabled: true });
+    const row = (await iso.pool.query(`SELECT admin_only, status, display_order, enabled FROM proposals WHERE id = $1`, [PAUSED])).rows[0];
+    assert.deepEqual(row, { admin_only: false, status: "ongoing", display_order: 5, enabled: false });
     assert.deepEqual(await snapshot(), before, "answers, history and explanations unchanged");
+    assert.deepEqual(await versions(), versionsBefore, "no migration version recorded");
     assert.equal(before.stances.length, 2);
     assert.equal(before.history.length, 3);
     assert.equal(before.explanations.length, 1);
-    for (const who of [null, "someone_else"]) {
-      const home = (await loadAccessibleProposals(iso.pool, who)).items.find((i) => i.id === HOME);
-      assert.equal(home?.admin_only, false);
-      assert.equal(home?.presentation?.labels.against.full, "Hashstone");
+    // Hidden and denied for everyone, the editor included, exactly like an unknown id.
+    for (const who of [null, "someone_else", "zndtoshi"]) {
+      const { items } = await loadAccessibleProposals(iso.pool, who);
+      assert.equal(items.some((i) => i.id === PAUSED), false, String(who));
+      assert.equal(items[0]?.id, TOPIC, String(who));
+      for (const strict of [false, true]) {
+        const access = await resolveProposalAccessAsync(iso.pool, { rawProposal: PAUSED, sessionHandle: who, strict });
+        assert.deepEqual([access.known, access.allowed], [false, false], `${who} strict=${strict}`);
+      }
     }
+    // The overview aggregates only these accessible ids (its endpoint derives them here).
+    const ongoing = (await loadAccessibleProposals(iso.pool, null)).items.filter((i) => i.status === "ongoing").map((i) => i.id);
+    assert.deepEqual(ongoing, [TOPIC, "bip54", "bip448", "bip460"]);
+
+    // Reversible: enabling the seed again (the documented restore) and booting
+    // brings back the same row with its wording and every kept answer.
+    const seed = getProposalSeedById(PAUSED)!;
+    seed.enabled = true;
+    try {
+      await ensureProposalSchema(iso.pool);
+      const restored = (await loadAccessibleProposals(iso.pool, "someone_else")).items.find((i) => i.id === PAUSED);
+      assert.equal(restored?.admin_only, false);
+      assert.equal(restored?.presentation?.labels.against.full, "Hashstone");
+      const access = await resolveProposalAccessAsync(iso.pool, { rawProposal: PAUSED, sessionHandle: null, strict: true });
+      assert.equal(access.allowed, true);
+      assert.deepEqual(await snapshot(), before);
+    } finally {
+      seed.enabled = false;
+    }
+    // And the paused seed disables it again on the next boot.
+    await ensureProposalSchema(iso.pool);
+    assert.equal((await iso.pool.query(`SELECT enabled FROM proposals WHERE id = $1`, [PAUSED])).rows[0].enabled, false);
   } finally {
     await iso.cleanup();
   }
