@@ -148,6 +148,21 @@ async function canvasBox(page: Page) {
   return (await page.locator('canvas[style*="touch-action: none"]').boundingBox())!;
 }
 
+// Use an unselected portrait: selecting it freezes the fit and masks the
+// regression where the automatic sparse fit divided away the gesture zoom.
+async function loneAvatar(page: Page) {
+  await skipNewStancesIntro(page);
+  await instrument(page);
+  await page.route(/\/api\/community\?proposal=hashstone-waystone(&|$)/, r => r.fulfill({
+    json: { proposal_id: "hashstone-waystone", accounts: [roster[0]] },
+  }));
+  await page.goto("/topic/hashstone-waystone");
+  await expect.poll(async () => (await lastFull(page).catch(() => ({ imgs: [] }))).imgs.length).toBe(1);
+  const avatar = (await lastFull(page)).imgs[0]!;
+  const box = await canvasBox(page);
+  return { x: box.x + center(avatar).x, y: box.y + center(avatar).y, side: avatar.w };
+}
+
 /** Alpha of the main canvas at a CSS point relative to the canvas. */
 async function alphaAt(page: Page, x: number, y: number): Promise<number> {
   return page.evaluate(([px, py]) => {
@@ -159,6 +174,16 @@ async function alphaAt(page: Page, x: number, y: number): Promise<number> {
 
 test.describe("desktop", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
+
+  test("an unselected lone avatar zooms in and back out with the wheel", async ({ page }) => {
+    const { x, y, side } = await loneAvatar(page);
+    await page.mouse.move(x, y);
+    for (const dy of [-100, 100]) {
+      for (let i = 0; i < 14; i++) await page.mouse.wheel(0, dy);
+      const ratio = dy < 0 ? 1.08 ** 14 : 1;
+      await expect.poll(async () => Math.abs((await lastFull(page)).imgs[0]!.w / side - ratio)).toBeLessThan(.04);
+    }
+  });
 
   test("wheel zoom blits an anchored world layer; badges, captions and focus ring keep CSS size; sharp settle", async ({ page }) => {
     await open(page);
@@ -326,6 +351,17 @@ test.describe("touch", () => {
     expect(Math.abs(center(t1).y - (midC.y + (c0.y - midC.y) * k))).toBeLessThan(1.5);
     // Settle repaint is at device resolution: portraits are drawn individually again.
     expect(after.imgs.length).toBeGreaterThan(0);
+  });
+
+  test("a threefold pinch enlarges an unselected lone avatar after settle", async ({ page }) => {
+    const { x, y, side } = await loneAvatar(page);
+    const cdp = await page.context().newCDPSession(page);
+    for (const d of [30, 45, 60, 75, 90]) {
+      await touch(cdp, d === 30 ? "touchStart" : "touchMove", [{ x: x - d, y }, { x: x + d, y }]);
+      await page.waitForTimeout(30);
+    }
+    await touch(cdp, "touchEnd", []);
+    await expect.poll(async () => Math.abs((await lastFull(page)).imgs[0]!.w / side - 3)).toBeLessThan(.04);
   });
 
   test("slow touch moves (slower than the zoom quiet window) do not re-capture the layer each move", async ({ page }) => {

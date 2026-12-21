@@ -123,11 +123,10 @@ test("relative selection growth still respects the sparse comfort cap", () => {
   }
 });
 
-test("effective scale with non-1 camera multiplier stays under sparse cap for 1/2/4 users", () => {
+test("manual zoom multiplies the fitted portrait size for sparse scenes", () => {
   const maxSide = 70;
   const hugeFit = 12;
-  const userScaleMul = 2.4;
-  for (const count of [1, 2, 4]) {
+  for (const count of [1, 2, 4, 10]) for (const userScaleMul of [0.35, 1, 2.4, 6]) {
     const fit = applySparseFitCap({
       fitScale: hugeFit,
       maxNodeSide: maxSide,
@@ -138,12 +137,13 @@ test("effective scale with non-1 camera multiplier stays under sparse cap for 1/
     });
     const screenPx = sparseEffectiveAvatarPx(maxSide, fit, userScaleMul);
     const cap = sparseMaxOnScreenAvatarPx(count, 1000);
-    assert.ok(screenPx <= cap + 1e-6, `count=${count} screen=${screenPx} cap=${cap}`);
+    const basePx = Math.min(maxSide * hugeFit, cap);
+    assert.ok(Math.abs(screenPx - basePx * userScaleMul) < 1e-6, `count=${count} zoom=${userScaleMul}`);
     assert.ok(fit < hugeFit);
   }
 });
 
-test("empty-to-one account insertion and resize/reset keep effective cap", () => {
+test("empty-to-one account insertion and resize/reset retain the initial fit", () => {
   const maxSide = 70;
   const userScaleMul = 1.75;
   // Geometric fit before the first voter is inserted (would be huge alone).
@@ -160,7 +160,7 @@ test("empty-to-one account insertion and resize/reset keep effective cap", () =>
   });
   assert.ok(afterVote < preVoteFit);
   const afterPx = sparseEffectiveAvatarPx(maxSide, afterVote, userScaleMul);
-  assert.ok(afterPx <= sparseMaxOnScreenAvatarPx(1, 659) + 1e-6);
+  assert.ok(Math.abs(afterPx - sparseMaxOnScreenAvatarPx(1, 659) * userScaleMul) < 1e-6);
 
   // Resize / camera-reset recompute at a larger desktop viewport.
   const resized = applySparseFitCap({

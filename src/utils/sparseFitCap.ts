@@ -3,6 +3,8 @@
  * account does not fill most of the viewport. Dense galaxies stay uncapped.
  */
 
+const SPARSE_NODE_LIMIT = 10;
+
 export type SparseFitCapInput = {
   fitScale: number;
   /** Largest ordinary node side in world units (before selection FX). */
@@ -11,8 +13,7 @@ export type SparseFitCapInput = {
   viewportWidth: number;
   viewportHeight: number;
   /**
-   * Active user-camera multiplier (`cam.scaleMul`). Cap is enforced on the
-   * final screen-space product `maxNodeSide * fitScale * userScaleMul`.
+   * Active camera multiplier, used only for the dense-scene viewport ceiling.
    */
   userScaleMul?: number;
 };
@@ -37,7 +38,7 @@ export function sparseMaxOnScreenAvatarPx(nodeCount: number, shortViewportSide: 
     const t = (n - 1) / 3;
     return one + (few - one) * t;
   }
-  if (n <= 10) {
+  if (n <= SPARSE_NODE_LIMIT) {
     const t = (n - 4) / 6;
     const start = few + (mid - few) * 0.35;
     return start + (uncapped - start) * t;
@@ -58,10 +59,9 @@ export function sparseGlowFootprintMultiplier(nodeCount: number): number {
 }
 
 /**
- * Returns fitScale limited so
- * `maxNodeSide * fitScale * userScaleMul` does not exceed the sparse on-screen
- * target. Never increases scale. Translation should be derived from the returned
- * fitScale so the galaxy stays centered after the cap.
+ * In a sparse scene the small portrait target is the automatic fit at 1×,
+ * not a limit on intentional wheel or pinch zoom. Dense scenes keep their
+ * existing viewport-relative ceiling. Neither cap increases the automatic fit.
  */
 export function applySparseFitCap(input: SparseFitCapInput): number {
   const fitScale = Number(input.fitScale);
@@ -75,8 +75,7 @@ export function applySparseFitCap(input: SparseFitCapInput): number {
 
   const rawMul = Number(input.userScaleMul);
   const userScaleMul = Number.isFinite(rawMul) && rawMul > 0 ? rawMul : 1;
-  // Cap effective scale, then convert back to fitScale for stable centering.
-  const cappedFit = maxPx / maxNodeSide / userScaleMul;
+  const cappedFit = maxPx / maxNodeSide / (input.visibleNodeCount <= SPARSE_NODE_LIMIT ? 1 : userScaleMul);
   return Math.min(fitScale, cappedFit);
 }
 

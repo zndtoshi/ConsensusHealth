@@ -32,11 +32,13 @@ test("fit: dense scene is independent of zoom until the sparse cap binds", () =>
   );
 });
 
-test("fit: sparse scene keeps the capped on-screen size constant under zoom", () => {
+test("fit: sparse scene preserves its base fit so 3× manual zoom triples painted size", () => {
   const sparse: FitInputs = { ...dense, visibleFitCount: 1, maxNodeSide: 100, baseFitScale: 5 };
   const s1 = fitForInputs(sparse, 1);
   const s3 = fitForInputs(sparse, 3);
-  assert.ok(Math.abs(s1.scale * 1 - s3.scale * 3) < 1e-9);
+  assert.deepEqual(s1, s3);
+  assert.equal(Math.round(sparse.maxNodeSide * s1.scale), 78);
+  assert.equal(Math.round(sparse.maxNodeSide * s3.scale * 3), 234);
 });
 
 test("fit: narrow screens top-align a width-limited cloud", () => {
