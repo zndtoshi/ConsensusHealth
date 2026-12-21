@@ -96,6 +96,10 @@ test("server seed: the comparison is published — enabled, public, ongoing, fir
     [
       "https://hashstone.org/",
       "https://delvingbitcoin.org/t/waystone-bitcoin-cryptography-upgrade-proposal/3789",
+      "https://x.com/jamesob/status/2134370897813196885",
+      "https://x.com/benthecarman/status/2134377476717785493",
+      "https://x.com/TheBlueMatt/status/2133687846263492832",
+      "https://x.com/darosior/status/2133693412654170486",
     ]
   );
 });

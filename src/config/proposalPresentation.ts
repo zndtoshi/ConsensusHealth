@@ -485,6 +485,10 @@ export const HASHSTONE_WAYSTONE_PRESENTATION_DTO = {
       body:
         "Both are proposals, not active rules. Neither is a coin freeze, and neither would force existing coins to migrate. “No preference yet” is a recorded answer, not a vote for either draft.",
     },
+    {
+      heading: "Public developer statements · December 2026",
+      body: "James O’Beirne presented Hashstone as a way to preserve user choice. Ben Carman later said he prefers Hashstone but would accept either draft. Matt Corallo announced Waystone and explained why the authors dropped Tripwire. His co-author Antoine Poinsot said he still preferred keeping it, but prioritized agreement on an upgrade. These are public statements, not votes cast here.",
+    },
   ],
   sources: [
     { label: "Hashstone (hashstone.org)", href: "https://hashstone.org/" },
@@ -492,6 +496,10 @@ export const HASHSTONE_WAYSTONE_PRESENTATION_DTO = {
       label: "Waystone proposal (Delving Bitcoin)",
       href: "https://delvingbitcoin.org/t/waystone-bitcoin-cryptography-upgrade-proposal/3789",
     },
+    { label: "James O’Beirne on Hashstone", href: "https://x.com/jamesob/status/2134370897813196885" },
+    { label: "Ben Carman on his change of preference", href: "https://x.com/benthecarman/status/2134377476717785493" },
+    { label: "Matt Corallo on Waystone", href: "https://x.com/TheBlueMatt/status/2133687846263492832" },
+    { label: "Antoine Poinsot on the revision", href: "https://x.com/darosior/status/2133693412654170486" },
   ],
 } as const;
 
