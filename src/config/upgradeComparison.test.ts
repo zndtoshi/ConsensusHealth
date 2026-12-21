@@ -4,8 +4,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getProposalSeedById } from "../../server/src/proposalCatalog.js";
-import { FALLBACK_PROPOSALS, mapApiProposal, type ProposalApiItem } from "./proposals.js";
 import {
+  FALLBACK_PROPOSALS,
+  LANDING_PROPOSAL_ID,
+  mapApiProposal,
+  resolveLandingProposalId,
+  type ProposalApiItem,
+} from "./proposals.js";
+import {
+  HASHSTONE_WAYSTONE_PRESENTATION_DTO,
   answerNoun,
   getProposalPresentation,
   sanitizeServerPresentation,
@@ -24,7 +31,7 @@ import { toolbarStanceMeta } from "../utils/stanceChoice.js";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const seed = getProposalSeedById("hashstone-waystone");
 
-/** The catalog item exactly as GET /api/proposals sends it to the privileged editor. */
+/** The catalog item exactly as GET /api/proposals sends it (now to everyone). */
 function serverItem(): ProposalApiItem {
   assert.ok(seed);
   return {
@@ -44,11 +51,43 @@ function serverItem(): ProposalApiItem {
   };
 }
 
-test("server seed: enabled admin-only draft topic with server-held wording", () => {
+/**
+ * A private-draft catalog item as the server sends it only to the privileged
+ * editor (shape of the strict-test-mode fixture; not a production seed).
+ */
+function privateDraftItem(): ProposalApiItem {
+  return {
+    id: "fixture-private-draft",
+    slug: "fixture-private-draft",
+    bip_number: null,
+    kind: "topic",
+    short_name: "Fixture draft question",
+    title: "Fixture draft question",
+    description: "Which fixture option do you prefer?",
+    order: 90,
+    admin_only: true,
+    status: "draft",
+    theme_key: "nebula-silver",
+    empty_message: "No fixture preferences recorded yet.",
+    presentation: {
+      ...JSON.parse(JSON.stringify(HASHSTONE_WAYSTONE_PRESENTATION_DTO)),
+      question: "Which fixture option do you prefer?",
+      labels: {
+        against: { full: "Fixture left", short: "Fixture left" },
+        neutral: { full: "Fixture undecided", short: "Fixture undecided" },
+        approve: { full: "Fixture right", short: "Fixture right" },
+      },
+    },
+  };
+}
+
+test("server seed: the comparison is published — enabled, public, ongoing, first, homepage", () => {
   assert.ok(seed);
   assert.equal(seed.enabled, true);
-  assert.equal(seed.adminOnly, true);
-  assert.equal(seed.status, "draft");
+  assert.equal(seed.adminOnly, false);
+  assert.equal(seed.status, "ongoing");
+  assert.equal(seed.order, 0);
+  assert.equal(LANDING_PROPOSAL_ID, "hashstone-waystone");
   assert.equal(seed.bipNumber, null);
   assert.equal(seed.title, "Hashstone or Waystone?");
   assert.equal(seed.description, "Which Bitcoin signature upgrade do you prefer?");
@@ -61,10 +100,32 @@ test("server seed: enabled admin-only draft topic with server-held wording", () 
   );
 });
 
+test("frontend published wording equals the server seed exactly", () => {
+  assert.deepEqual(JSON.parse(JSON.stringify(HASHSTONE_WAYSTONE_PRESENTATION_DTO)), seed!.presentation);
+});
+
+test("the public startup fallback lists it first with its own wording (no generic flash)", () => {
+  const fb = FALLBACK_PROPOSALS.find((p) => p.id === "hashstone-waystone");
+  assert.ok(fb);
+  assert.equal(FALLBACK_PROPOSALS[0]!.id, "hashstone-waystone");
+  assert.equal(fb!.adminOnly, false);
+  assert.equal(fb!.status, "ongoing");
+  assert.equal(fb!.title, seed!.title);
+  assert.equal(fb!.description, seed!.description);
+  assert.equal(fb!.themeKey, seed!.themeKey);
+  assert.equal(fb!.emptyMessage, seed!.emptyMessage);
+  assert.equal(resolveLandingProposalId(FALLBACK_PROPOSALS), "hashstone-waystone");
+  assert.equal(stancePaletteId(fb), "preference");
+  assert.deepEqual(stanceLabels(fb), { against: "Hashstone", neutral: "No preference yet", approve: "Waystone" });
+  assert.deepEqual(getProposalPresentation(fb), getProposalPresentation(mapApiProposal(serverItem())));
+  // No private draft is ever in the public fallback.
+  assert.equal(FALLBACK_PROPOSALS.some((p) => p.adminOnly), false);
+});
+
 test("the real server payload passes the client sanitizer as a preference question", () => {
   const p = mapApiProposal(serverItem());
   assert.equal(p.kind, "topic");
-  assert.equal(p.adminOnly, true);
+  assert.equal(p.adminOnly, false);
   assert.ok(p.presentation, "presentation accepted");
   assert.equal(stancePaletteId(p), "preference");
   assert.equal(answerNoun(p), "preference");
@@ -178,7 +239,16 @@ test("sanitizer rejects malformed or unsafe server wording as a whole", () => {
 });
 
 test("a rejected or absent presentation falls back to generic topic wording, never another topic's", () => {
-  const item = serverItem();
+  // The published comparison keeps its own published wording.
+  const published = serverItem();
+  published.presentation = { palette: "nope" };
+  assert.deepEqual(stanceLabels(mapApiProposal(published)), {
+    against: "Hashstone",
+    neutral: "No preference yet",
+    approve: "Waystone",
+  });
+  // Any other topic (e.g. a private draft) falls back to generic wording.
+  const item = privateDraftItem();
   item.presentation = { palette: "nope" };
   const p = mapApiProposal(item);
   assert.equal(p.presentation, null);
@@ -188,8 +258,8 @@ test("a rejected or absent presentation falls back to generic topic wording, nev
   assert.equal("presentation" in mapApiProposal(bipItem), false);
 });
 
-test("private wording is not bundled: the public frontend fallback and sources never contain it", () => {
-  assert.equal(FALLBACK_PROPOSALS.some((p) => p.id === "hashstone-waystone" || p.adminOnly), false);
+test("private draft wording is not bundled: the public fallback and sources never contain the fixture", () => {
+  assert.equal(FALLBACK_PROPOSALS.some((p) => p.adminOnly), false);
   const srcRoot = path.resolve(here, "..");
   const offenders: string[] = [];
   const walk = (dir: string) => {
@@ -198,7 +268,7 @@ test("private wording is not bundled: the public frontend fallback and sources n
       if (e.isDirectory()) walk(full);
       else if (/\.(t|j)sx?$/.test(e.name) && !/\.test\.(t|j)sx?$/.test(e.name)) {
         const text = fs.readFileSync(full, "utf8");
-        if (/hashstone|waystone|P2MR|SHRINCS|Tripwire/i.test(text)) offenders.push(path.relative(srcRoot, full));
+        if (/fixture-private-draft|Fixture draft question|Fixture left/i.test(text)) offenders.push(path.relative(srcRoot, full));
       }
     }
   };
@@ -207,11 +277,12 @@ test("private wording is not bundled: the public frontend fallback and sources n
 });
 
 test("overview lists admin-only drafts only from this session's catalog, apart from public sections", () => {
-  const draft = mapApiProposal(serverItem());
+  const draft = mapApiProposal(privateDraftItem());
   assert.deepEqual(listOverviewPrivateDrafts(FALLBACK_PROPOSALS), []);
+  assert.deepEqual(listOverviewPrivateDrafts([mapApiProposal(serverItem())]), []);
   assert.deepEqual(
     listOverviewPrivateDrafts([...FALLBACK_PROPOSALS, draft]).map((p) => p.id),
-    ["hashstone-waystone"]
+    ["fixture-private-draft"]
   );
 });
 
@@ -223,4 +294,5 @@ test("own answers: ongoing proposals and admin-only drafts only (never final or 
   assert.equal(acceptsOwnAnswers({ status: "final", adminOnly: true }), false);
   assert.equal(acceptsOwnAnswers(null), false);
   assert.equal(acceptsOwnAnswers(mapApiProposal(serverItem())), true);
+  assert.equal(acceptsOwnAnswers(mapApiProposal(privateDraftItem())), true);
 });

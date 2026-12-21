@@ -12,6 +12,8 @@ import {
   CONSENSUS_UNIVERSE_MIGRATION_VERSION,
   DEFAULT_PROPOSAL_ID,
   listEnabledProposalSeeds,
+  privateDraftFixtureEnabled,
+  PRIVATE_DRAFT_FIXTURE_ID,
   proposalKind,
   resolveProposalId,
   resolveProposalStatus,
@@ -363,7 +365,12 @@ export async function loadAccessibleProposals(
     `
   );
   const items: PublicProposalDto[] = [];
+  const fixtureMode = privateDraftFixtureEnabled();
   for (const r of rows) {
+    // A reserved test-fixture row left in a database previously used for tests
+    // is never listed outside fixture mode (catalog, overview and /api/me all
+    // derive from this list). Other rows are unaffected.
+    if (!fixtureMode && String(r.id) === PRIVATE_DRAFT_FIXTURE_ID) continue;
     const adminOnly = Boolean(r.admin_only);
     if (adminOnly && !canOpenAdminOnly) continue;
     const themeKey = isValidThemeKey(r.theme_key) ? r.theme_key : "nebula-red";

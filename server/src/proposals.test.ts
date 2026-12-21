@@ -10,6 +10,8 @@ import {
   tryResolveProposalId,
   isValidThemeKey,
   getProposalSeedById,
+  privateDraftFixtureEnabled,
+  PRIVATE_DRAFT_FIXTURE_ID,
 } from "./proposalCatalog.js";
 import { resolveProposalAccess } from "./proposals.js";
 import fs from "node:fs";
@@ -32,17 +34,17 @@ test("tryResolveProposalId returns null for unknown ids", () => {
   assert.equal(tryResolveProposalId("bip54"), "bip54");
 });
 
-test("enabled proposals: landing topic first, then bip110/54/448/460, then the private draft", () => {
+test("enabled proposals: homepage comparison first, then coin freeze, bip110/54/448/460; all public", () => {
   const list = listEnabledProposals();
   assert.deepEqual(
     list.map((p) => p.id),
-    ["quantum-freeze", "bip110", "bip54", "bip448", "bip460", "hashstone-waystone"]
+    ["hashstone-waystone", "quantum-freeze", "bip110", "bip54", "bip448", "bip460"]
   );
-  // Every public entry stays public; only the comparison draft is admin-only.
-  assert.deepEqual(
-    list.filter((p) => p.adminOnly).map((p) => [p.id, p.status, p.bipNumber]),
-    [["hashstone-waystone", "draft", null]]
-  );
+  // The published comparison is public and ongoing; no production seed is admin-only
+  // (the private-draft fixture exists only in strict test mode, see below).
+  assert.deepEqual(list.filter((p) => p.adminOnly).map((p) => p.id), []);
+  const hw = list.find((p) => p.id === "hashstone-waystone");
+  assert.deepEqual([hw?.status, hw?.bipNumber, hw?.order], ["ongoing", null, 0]);
   assert.match(list.find((p) => p.id === "bip448")?.description || "", /covenant building blocks/i);
 });
 
@@ -99,7 +101,7 @@ test("quantum-freeze topic seed: no BIP number, ongoing, public, empty, blue the
   assert.equal(seed!.status, "ongoing");
   assert.equal(seed!.adminOnly, false);
   assert.equal(seed!.enabled, true);
-  assert.equal(seed!.order, 0);
+  assert.equal(seed!.order, 1);
   assert.equal(seed!.themeKey, "nebula-blue");
   assert.equal(seed!.shortName, "Coin freeze");
   assert.equal(seed!.description, "Freeze coins to prevent quantum theft?");
@@ -150,4 +152,16 @@ test("server code never references the frontend landing concept", () => {
   assert.match(index, /if \(proposalId === BIP110_COMPAT_PROPOSAL_ID\)/);
   const surfaces = fs.readFileSync(path.join(dir, "communityPublicSurfaces.ts"), "utf8");
   assert.match(surfaces, /if \(proposalId !== BIP110_COMPAT_PROPOSAL_ID\)/);
+});
+
+test("private-draft fixture seed exists only in strict test mode with its own switch", () => {
+  const on = { NODE_ENV: "test", CONSENSUSHEALTH_E2E: "1", E2E_PRIVATE_DRAFT_FIXTURE: "1" };
+  assert.equal(privateDraftFixtureEnabled(on), true);
+  assert.equal(privateDraftFixtureEnabled({ ...on, E2E_PRIVATE_DRAFT_FIXTURE: "" }), false);
+  assert.equal(privateDraftFixtureEnabled({ ...on, CONSENSUSHEALTH_E2E: "" }), false);
+  assert.equal(privateDraftFixtureEnabled({ ...on, NODE_ENV: "production" }), false);
+  assert.equal(privateDraftFixtureEnabled({ ...on, NODE_ENV: "development" }), false);
+  // This unit process is not in strict test mode: the fixture is not a seed.
+  assert.equal(getProposalSeedById(PRIVATE_DRAFT_FIXTURE_ID), null);
+  assert.equal(tryResolveProposalId(PRIVATE_DRAFT_FIXTURE_ID), null);
 });

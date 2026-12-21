@@ -34,12 +34,12 @@ test("isOverviewPath recognizes only /overview (root now opens the landing galax
   assert.equal(isOverviewPath("/privacy"), false);
 });
 
-test("overview lists the topic plus three ongoing BIPs, and BIP110 completed, from catalog status", () => {
+test("overview lists both topics plus three ongoing BIPs, and BIP110 completed, from catalog status", () => {
   const ongoing = listOverviewOngoingProposals(FALLBACK_PROPOSALS);
   const completed = listOverviewCompletedProposals(FALLBACK_PROPOSALS);
   assert.deepEqual(
     ongoing.map((p) => p.id),
-    ["quantum-freeze", "bip54", "bip448", "bip460"]
+    ["hashstone-waystone", "quantum-freeze", "bip54", "bip448", "bip460"]
   );
   assert.deepEqual(
     completed.map((p) => p.id),

@@ -1,6 +1,8 @@
 /**
- * Admin-only "Hashstone or Waystone?" comparison draft against the real API,
- * real built frontend and a disposable Postgres (X OAuth mocked).
+ * Admin-only private draft against the real API, real built frontend and a
+ * disposable Postgres (X OAuth mocked). Uses the strict-test-mode fixture seed
+ * (E2E_PRIVATE_DRAFT_FIXTURE, server/src/proposalCatalog.ts) with server-held
+ * wording: never a production seed.
  *
  * - Anonymous and ordinary sessions: a direct link never fetches or shows the
  *   draft; every protected route denies it; /api/me does not name it.
@@ -13,10 +15,10 @@ import pg from "pg";
 import { expect, test } from "./fixtures";
 import { e2eHandleForUser, fetchMe, mockOAuthLogin, skipNewStancesIntro, stanceChoiceDialog } from "./helpers";
 
-const DRAFT = "hashstone-waystone";
+const DRAFT = "fixture-private-draft";
 const DRAFT_PATH = `/topic/${DRAFT}`;
-const TITLE = "Hashstone or Waystone?";
-const PRIVATE_TEXT = /Hashstone|Waystone|P2MR|SHRINCS|signature upgrade/i;
+const TITLE = "Fixture draft question";
+const PRIVATE_TEXT = /Fixture draft|fixture option|Fixture left|Fixture right|Fixture undecided|Fixture scope/i;
 const dbUrl = () =>
   String(process.env.E2E_DATABASE_URL || process.env.TEST_DATABASE_URL || process.env.DATABASE_URL || "");
 
@@ -80,7 +82,7 @@ async function returnToTabAndSnapshot(page: Page) {
       listOptions: list ? list.querySelectorAll('[role="option"]').length : 0,
       listLabel: list?.getAttribute("aria-label") || "",
       headerHasTitle: (document.querySelector(".galaxyHeaderNav__current")?.textContent || "").includes(title),
-      bodyHasPrivate: /Hashstone|Waystone|signature upgrade/i.test(document.body.innerText),
+      bodyHasPrivate: /Fixture draft|fixture option|Fixture left|Fixture right|Fixture undecided/i.test(document.body.innerText),
       ownChip: Boolean(document.querySelector(".stanceSeg--solo")),
     };
   }, TITLE);
@@ -131,7 +133,7 @@ function expectPrivateHidden(snap: Awaited<ReturnType<typeof returnToTabAndSnaps
   expect(snap.canvasVisibility).toBe("hidden");
   expect(snap.canvasPointer).toBe("none");
   expect(snap.listOptions).toBe(0);
-  expect(snap.listLabel).not.toMatch(/Hashstone|Waystone/);
+  expect(snap.listLabel).not.toMatch(/Fixture/);
   expect(snap.headerHasTitle).toBe(false);
   expect(snap.bodyHasPrivate).toBe(false);
   expect(snap.ownChip).toBe(false);
@@ -300,9 +302,9 @@ test.describe("private comparison draft", () => {
       }
       await expect(dialog).toBeVisible({ timeout: 15_000 });
       await expect(dialog.getByRole("heading", { name: /Choose your preference|Change your preference/ })).toBeVisible();
-      await expect(dialog).toContainText("Which Bitcoin signature upgrade do you prefer?");
+      await expect(dialog).toContainText("Which fixture option do you prefer?");
       const options = dialog.getByRole("group", { name: "Answer options" }).getByRole("button");
-      await expect(options).toHaveText(["Hashstone", "No preference yet", "Waystone"]);
+      await expect(options).toHaveText(["Fixture left", "Fixture undecided", "Fixture right"]);
       await expect(dialog).not.toContainText(/\b(Approve|Against|Neutral|Both)\b/);
       // Equal-sized options, each with its own impartial accent, no red/green.
       const boxes = await options.evaluateAll((els) =>
@@ -323,15 +325,12 @@ test.describe("private comparison draft", () => {
       // Sourced info card: shared paragraph, paired headings, the two sources only.
       await dialog.getByText("About this question").click();
       await expect(dialog.locator(".proposalContext__pairItem")).toHaveCount(2);
-      await expect(dialog.locator(".proposalContext__pairHeading")).toHaveText(["Hashstone", "Waystone"]);
-      await expect(dialog.locator(".proposalContext__scope")).toContainText("P2MR");
+      await expect(dialog.locator(".proposalContext__pairHeading")).toHaveText(["Fixture left", "Fixture right"]);
+      await expect(dialog.locator(".proposalContext__scope")).toContainText("Fixture scope");
       const hrefs = await dialog.locator(".proposalContext__sources a").evaluateAll((as) =>
         as.map((a) => (a as HTMLAnchorElement).href)
       );
-      expect(hrefs).toEqual([
-        "https://hashstone.org/",
-        "https://delvingbitcoin.org/t/waystone-bitcoin-cryptography-upgrade-proposal/3789",
-      ]);
+      expect(hrefs).toEqual(["https://example.org/fixture"]);
 
       const meBefore = (await fetchMe(page)).body as { proposal_stances?: Record<string, unknown> };
       const otherBefore = Object.fromEntries(
@@ -351,13 +350,13 @@ test.describe("private comparison draft", () => {
           .poll(async () => ((await fetchMe(page)).body as { proposal_stances?: Record<string, unknown> }).proposal_stances?.[DRAFT])
           .toBe("neutral");
         const chip = page.locator(".stanceSeg--solo");
-        await expect(chip).toHaveText("No preference yet");
+        await expect(chip).toHaveText("Fixture undecided");
         await expect(chip).toHaveClass(/stanceSeg--silver/);
 
         // The owner can change to each draft answer in turn (all three recorded).
         for (const [label, api, chipClass] of [
-          ["Hashstone", "against", /stanceSeg--periwinkle/],
-          ["Waystone", "approve", /stanceSeg--teal/],
+          ["Fixture left", "against", /stanceSeg--periwinkle/],
+          ["Fixture right", "approve", /stanceSeg--teal/],
         ] as const) {
           await chip.click();
           await expect(dialog).toBeVisible({ timeout: 15_000 });
@@ -401,7 +400,7 @@ test.describe("private comparison draft", () => {
       const tile = page.getByRole("button", { name: new RegExp(`^Enter private draft ${TITLE.replace("?", "\\?")}`) });
       await expect(tile).toBeVisible();
       await expect(tile).toContainText(
-        viewport.name === "desktop" ? "Your preference: Waystone" : /Your preference: (Hashstone|No preference yet|Waystone|Not chosen)/
+        viewport.name === "desktop" ? "Your preference: Fixture right" : /Your preference: (Fixture left|Fixture undecided|Fixture right|Not chosen)/
       );
       await expect(tile).toContainText("not included in public totals");
       // Public aggregates still exclude it.

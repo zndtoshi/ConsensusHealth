@@ -63,7 +63,7 @@ function storageWith(value: unknown) {
 }
 
 test("recognizeReturnRoute: matching routes", () => {
-  assert.deepEqual(recognizeReturnRoute("/", catalog), { routeKind: "landing", proposalId: "quantum-freeze", path: "/" });
+  assert.deepEqual(recognizeReturnRoute("/", catalog), { routeKind: "landing", proposalId: "hashstone-waystone", path: "/" });
   assert.deepEqual(recognizeReturnRoute("/bip/54", catalog), { routeKind: "proposal", proposalId: "bip54", path: "/bip/54" });
   assert.deepEqual(recognizeReturnRoute("/bip/54/", catalog), { routeKind: "proposal", proposalId: "bip54", path: "/bip/54" });
   assert.deepEqual(recognizeReturnRoute("/topic/quantum-freeze", catalog), {

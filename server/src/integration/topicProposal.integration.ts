@@ -23,8 +23,11 @@ import { ensurePrivacySuppressionsTable } from "../privacySuppressions.js";
 import { queryConsensusOverview } from "../consensusOverview.js";
 import { deleteAuthenticatedAccount } from "../accountDeletion.js";
 import { createIsolatedSchemaPool, ensureAccountDeletionSchema, uniqueTestId } from "./helpers.js";
+import { privateDraftFixtureEnabled, PRIVATE_DRAFT_FIXTURE_ID } from "../proposalCatalog.js";
 
 const TOPIC = "quantum-freeze";
+/** Homepage comparison, published from the former admin-only draft (same id). */
+const HOME = "hashstone-waystone";
 
 /** Exact pre-topic production DDL for the universe tables (bip_number NOT NULL). */
 async function createLegacyUniverse(pool: Pool): Promise<void> {
@@ -141,35 +144,36 @@ test("integration: fresh database gets the topic row with NULL bip_number and no
     const rows = (
       await iso.pool.query(`SELECT id, bip_number, display_order, status, theme_key, admin_only FROM proposals WHERE enabled ORDER BY display_order`)
     ).rows;
-    assert.deepEqual(rows.map((r) => r.id), [TOPIC, "bip110", "bip54", "bip448", "bip460", "hashstone-waystone"]);
-    // The comparison draft is the only admin-only row; it starts empty.
+    assert.deepEqual(rows.map((r) => r.id), [HOME, TOPIC, "bip110", "bip54", "bip448", "bip460"]);
+    // Every production row is public; the homepage comparison starts empty and ongoing.
+    assert.deepEqual(rows.filter((r) => r.admin_only).map((r) => r.id), []);
     assert.deepEqual(
-      rows.filter((r) => r.admin_only).map((r) => [r.id, r.bip_number, r.status, r.theme_key]),
-      [["hashstone-waystone", null, "draft", "nebula-silver"]]
+      [rows[0].bip_number, rows[0].status, rows[0].theme_key, rows[0].admin_only],
+      [null, "ongoing", "nebula-silver", false]
     );
-    assert.equal(rows[0].bip_number, null);
-    assert.equal(rows[0].status, "ongoing");
-    assert.equal(rows[0].theme_key, "nebula-blue");
-    assert.equal(rows[0].admin_only, false);
+    const coin = rows.find((r) => r.id === TOPIC)!;
+    assert.equal(coin.bip_number, null);
+    assert.equal(coin.status, "ongoing");
+    assert.equal(coin.theme_key, "nebula-blue");
+    assert.equal(coin.admin_only, false);
     const answers = await iso.pool.query(`SELECT 1 FROM user_proposal_stances WHERE proposal_id = $1`, [TOPIC]);
     assert.equal(answers.rowCount, 0);
     const { items } = await loadAccessibleProposals(iso.pool, null);
-    // Anonymous / ordinary callers never see the draft or its wording; the editor does.
-    assert.equal(items.some((i) => i.id === "hashstone-waystone" || i.presentation), false);
+    // Anonymous, ordinary and editor callers all receive the published comparison with its wording.
+    for (const who of [null, "someone_else", "zndtoshi"]) {
+      const home = (await loadAccessibleProposals(iso.pool, who)).items.find((i) => i.id === HOME);
+      assert.equal(home?.admin_only, false, String(who));
+      assert.equal(home?.status, "ongoing", String(who));
+      assert.equal(home?.presentation?.palette, "preference", String(who));
+    }
     assert.equal(
-      (await loadAccessibleProposals(iso.pool, "someone_else")).items.some((i) => i.id === "hashstone-waystone"),
-      false
-    );
-    const editor = (await loadAccessibleProposals(iso.pool, "zndtoshi")).items.find((i) => i.id === "hashstone-waystone");
-    assert.equal(editor?.admin_only, true);
-    assert.equal(editor?.presentation?.palette, "preference");
-    assert.equal(
-      (await iso.pool.query(`SELECT 1 FROM user_proposal_stances WHERE proposal_id = 'hashstone-waystone'`)).rowCount,
+      (await iso.pool.query(`SELECT 1 FROM user_proposal_stances WHERE proposal_id = $1`, [HOME])).rowCount,
       0
     );
-    assert.equal(items[0].id, TOPIC);
+    assert.equal(items[0].id, HOME);
     assert.equal(items[0].bip_number, null);
     assert.equal(items[0].kind, "topic");
+    assert.equal(items.find((i) => i.id === TOPIC)?.kind, "topic");
     assert.equal(items.find((i) => i.id === "bip54")?.kind, "bip");
     assert.equal(items.find((i) => i.id === "bip54")?.bip_number, 54);
   } finally {
@@ -246,9 +250,100 @@ test("integration: older code's catalog sync still works against the migrated da
     // Re-running the new code afterwards restores new ordering and keeps the answer.
     await ensureProposalSchema(iso.pool);
     const order = (await iso.pool.query(`SELECT id FROM proposals WHERE enabled ORDER BY display_order, id`)).rows.map((r) => r.id);
-    assert.equal(order[0], TOPIC);
+    assert.equal(order[0], HOME);
+    assert.equal(order[1], TOPIC);
     const still = await iso.pool.query(`SELECT stance FROM user_proposal_stances WHERE proposal_id = $1`, [TOPIC]);
     assert.equal(still.rowCount, 1);
+  } finally {
+    await iso.cleanup();
+  }
+});
+
+test("integration: boot seed sync publishes the persisted private draft in place, keeping its data", async () => {
+  const iso = await createIsolatedSchemaPool("topicpromote");
+  try {
+    await iso.pool.query(`
+      CREATE TABLE community_users (x_user_id TEXT PRIMARY KEY, handle TEXT NOT NULL, stance TEXT, updated_at TIMESTAMPTZ DEFAULT now());
+      CREATE TABLE stance_history (id SERIAL PRIMARY KEY, x_user_id TEXT NOT NULL, previous_stance TEXT, new_stance TEXT NOT NULL, changed_at TIMESTAMPTZ NOT NULL DEFAULT now(), changed_by TEXT);
+    `);
+    await ensureProposalSchema(iso.pool);
+    // State as deployed by the private-draft release: admin-only, draft, last.
+    await iso.pool.query(
+      `UPDATE proposals SET admin_only = TRUE, status = 'draft', display_order = 5 WHERE id = $1`,
+      [HOME]
+    );
+    const a = uniqueTestId("pa");
+    const b = uniqueTestId("pb");
+    await iso.pool.query(`INSERT INTO community_users (x_user_id, handle) VALUES ($1, 'promo_a'), ($2, 'promo_b')`, [a, b]);
+    await iso.pool.query(
+      `INSERT INTO user_proposal_stances (x_user_id, proposal_id, stance) VALUES ($1, $3, 'against'), ($2, $3, 'neutral')`,
+      [a, b, HOME]
+    );
+    await iso.pool.query(
+      `INSERT INTO user_proposal_stance_history (x_user_id, proposal_id, previous_stance, new_stance, changed_by)
+       VALUES ($1, $3, NULL, 'approve', 'user'), ($1, $3, 'approve', 'against', 'user'), ($2, $3, NULL, 'neutral', 'user')`,
+      [a, b, HOME]
+    );
+    await iso.pool.query(
+      `INSERT INTO user_proposal_stance_explanations (x_user_id, proposal_id, tweet_id, canonical_url, tweet_text, author_handle, stance_at_verification)
+       VALUES ($1, $2, '1', 'https://x.com/promo_a/status/1', 'Why Hashstone', 'promo_a', 'against')`,
+      [a, HOME]
+    );
+    const snapshot = async () => ({
+      stances: (await iso.pool.query(`SELECT x_user_id, stance, updated_at FROM user_proposal_stances WHERE proposal_id = $1 ORDER BY x_user_id`, [HOME])).rows,
+      history: (await iso.pool.query(`SELECT id, x_user_id, previous_stance, new_stance, changed_at FROM user_proposal_stance_history WHERE proposal_id = $1 ORDER BY id`, [HOME])).rows,
+      explanations: (await iso.pool.query(`SELECT * FROM user_proposal_stance_explanations WHERE proposal_id = $1`, [HOME])).rows,
+    });
+    const before = await snapshot();
+    assert.equal((await loadAccessibleProposals(iso.pool, null)).items.some((i) => i.id === HOME), false);
+
+    // Next boot of the new code: ordinary seed sync, twice (idempotent).
+    await ensureProposalSchema(iso.pool);
+    await ensureProposalSchema(iso.pool);
+
+    const row = (await iso.pool.query(`SELECT admin_only, status, display_order, enabled FROM proposals WHERE id = $1`, [HOME])).rows[0];
+    assert.deepEqual(row, { admin_only: false, status: "ongoing", display_order: 0, enabled: true });
+    assert.deepEqual(await snapshot(), before, "answers, history and explanations unchanged");
+    assert.equal(before.stances.length, 2);
+    assert.equal(before.history.length, 3);
+    assert.equal(before.explanations.length, 1);
+    for (const who of [null, "someone_else"]) {
+      const home = (await loadAccessibleProposals(iso.pool, who)).items.find((i) => i.id === HOME);
+      assert.equal(home?.admin_only, false);
+      assert.equal(home?.presentation?.labels.against.full, "Hashstone");
+    }
+  } finally {
+    await iso.cleanup();
+  }
+});
+
+test("integration: unrelated private rows stay private; a persisted reserved fixture row is never listed outside fixture mode", async () => {
+  const iso = await createIsolatedSchemaPool("topicprivate");
+  try {
+    await iso.pool.query(`
+      CREATE TABLE community_users (x_user_id TEXT PRIMARY KEY, handle TEXT NOT NULL, stance TEXT, updated_at TIMESTAMPTZ DEFAULT now());
+      CREATE TABLE stance_history (id SERIAL PRIMARY KEY, x_user_id TEXT NOT NULL, previous_stance TEXT, new_stance TEXT NOT NULL, changed_at TIMESTAMPTZ NOT NULL DEFAULT now(), changed_by TEXT);
+    `);
+    await ensureProposalSchema(iso.pool);
+    await iso.pool.query(
+      `INSERT INTO proposals (id, slug, bip_number, name, description, display_order, enabled, admin_only, status, theme_key)
+       VALUES ('other-private', 'other-private', NULL, 'Other private', '', 50, TRUE, TRUE, 'draft', 'nebula-silver'),
+              ($1, $1, NULL, 'Fixture draft question', '', 90, TRUE, TRUE, 'draft', 'nebula-silver')`,
+      [PRIVATE_DRAFT_FIXTURE_ID]
+    );
+    assert.equal(privateDraftFixtureEnabled(), false);
+    for (const who of [null, "someone_else"]) {
+      const ids = (await loadAccessibleProposals(iso.pool, who)).items.map((i) => i.id);
+      assert.equal(ids.includes("other-private"), false, String(who));
+      assert.equal(ids.includes(PRIVATE_DRAFT_FIXTURE_ID), false, String(who));
+    }
+    const editorIds = (await loadAccessibleProposals(iso.pool, "zndtoshi")).items.map((i) => i.id);
+    // Unrelated private rows keep their existing admin-only behaviour (not deleted or disabled)...
+    assert.equal(editorIds.includes("other-private"), true);
+    // ...while the reserved fixture row is excluded even for the editor.
+    assert.equal(editorIds.includes(PRIVATE_DRAFT_FIXTURE_ID), false);
+    const kept = await iso.pool.query(`SELECT id, enabled FROM proposals WHERE id IN ('other-private', $1) ORDER BY id`, [PRIVATE_DRAFT_FIXTURE_ID]);
+    assert.deepEqual(kept.rows.map((r) => [r.id, r.enabled]), [[PRIVATE_DRAFT_FIXTURE_ID, true], ["other-private", true]]);
   } finally {
     await iso.cleanup();
   }

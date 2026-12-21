@@ -1,11 +1,13 @@
 /**
- * Real Postgres + HTTP: the admin-only "Hashstone or Waystone?" draft through
- * the production public surfaces. Anonymous and ordinary sessions are denied on
- * every protected read and write; the privileged editor reads and answers it;
- * its three recorded answers never leak into other galaxies.
+ * Real Postgres + HTTP: an admin-only private draft through the production
+ * public surfaces, using the strict-test-mode fixture seed (a genuinely
+ * recognized slug, never a production seed). Anonymous and ordinary sessions
+ * are denied on every protected read and write; the privileged editor reads
+ * and answers it; its three recorded answers never leak into other galaxies.
  * Requires TEST_DATABASE_URL (a disposable database). Zero skips.
  */
 
+import "./privateDraftFixtureEnv.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import express from "express";
@@ -17,6 +19,7 @@ import {
   type CommunitySessionUser,
 } from "../communityPublicSurfaces.js";
 import { ensurePrivacySuppressionsTable } from "../privacySuppressions.js";
+import { PRIVATE_DRAFT_FIXTURE_ID, privateDraftFixtureEnabled, tryResolveProposalId } from "../proposalCatalog.js";
 import { queryConsensusOverview } from "../consensusOverview.js";
 import {
   assertSafeTestDatabaseUrl,
@@ -29,7 +32,7 @@ import {
 const TEST_DATABASE_URL = getRequiredTestDatabaseUrl();
 assertSafeTestDatabaseUrl(TEST_DATABASE_URL);
 
-const DRAFT = "hashstone-waystone";
+const DRAFT = PRIVATE_DRAFT_FIXTURE_ID;
 
 async function withServer(app: express.Express, fn: (base: string) => Promise<void>) {
   const server: Server = await new Promise((resolve) => {
@@ -58,16 +61,19 @@ const READS = [
   `/api/community?proposal=%20${DRAFT}%20`,
 ];
 
-test("integration: private comparison draft is denied to anonymous and ordinary sessions, isolated, and open to the editor", async () => {
+test("integration: private draft fixture is denied to anonymous and ordinary sessions, isolated, and open to the editor", async () => {
   clearSeededAccountsCache();
   const iso = await createIsolatedSchemaPool("privdraft");
   try {
     await ensureAccountDeletionSchema(iso.pool);
     await ensurePrivacySuppressionsTable(iso.pool);
-    // Same row the production catalog sync writes (server/src/proposalCatalog.ts).
+    // The fixture is a recognized seed in this process (not an unknown slug).
+    assert.equal(privateDraftFixtureEnabled(), true);
+    assert.equal(tryResolveProposalId(DRAFT), DRAFT);
+    // Same row the catalog sync writes for the fixture seed.
     await iso.pool.query(
       `INSERT INTO proposals (id, slug, bip_number, name, status, enabled, admin_only)
-       VALUES ($1, $1, NULL, 'Hashstone or Waystone?', 'draft', TRUE, TRUE)`,
+       VALUES ($1, $1, NULL, 'Fixture draft question', 'draft', TRUE, TRUE)`,
       [DRAFT]
     );
 

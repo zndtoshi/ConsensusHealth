@@ -40,9 +40,10 @@ test("parseProposalFromPathname reads /bip/:n, /topic/:slug and maps / to the la
   assert.equal(parseProposalFromPathname("/bip/54?x=1#y"), "bip54");
   assert.equal(parseProposalFromPathname("/topic/quantum-freeze"), "quantum-freeze");
   assert.equal(parseProposalFromPathname("/topic/quantum-freeze/"), "quantum-freeze");
+  assert.equal(parseProposalFromPathname("/topic/hashstone-waystone"), "hashstone-waystone");
   assert.equal(parseProposalFromPathname("/"), LANDING_PROPOSAL_ID);
   assert.equal(parseProposalFromPathname(""), LANDING_PROPOSAL_ID);
-  assert.equal(LANDING_PROPOSAL_ID, "quantum-freeze");
+  assert.equal(LANDING_PROPOSAL_ID, "hashstone-waystone");
 });
 
 test("unknown paths fall back to the landing galaxy; strict recognizer returns null", () => {
@@ -70,8 +71,10 @@ test("DEFAULT_PROPOSAL_ID stays BIP110 and differs from the landing galaxy", () 
 });
 
 test("resolveLandingProposalId: landing topic, else first accessible, else BIP110", () => {
-  assert.equal(resolveLandingProposalId(FALLBACK_PROPOSALS), "quantum-freeze");
-  const withoutTopic = FALLBACK_PROPOSALS.filter((p) => p.id !== "quantum-freeze");
+  assert.equal(resolveLandingProposalId(FALLBACK_PROPOSALS), "hashstone-waystone");
+  const withoutLanding = FALLBACK_PROPOSALS.filter((p) => p.id !== "hashstone-waystone");
+  assert.equal(resolveLandingProposalId(withoutLanding), "quantum-freeze");
+  const withoutTopic = withoutLanding.filter((p) => p.id !== "quantum-freeze");
   assert.equal(resolveLandingProposalId(withoutTopic), "bip110");
   const reordered = [...withoutTopic].reverse().map((p, i) => ({ ...p, order: i }));
   assert.equal(resolveLandingProposalId(reordered), "bip460");
@@ -126,8 +129,11 @@ test("catalog order drives adjacency wrap", () => {
   assert.equal(prev.id, "quantum-freeze");
   assert.equal(next.id, "bip54");
   const fromTopic = adjacentProposals("quantum-freeze", FALLBACK_PROPOSALS);
-  assert.equal(fromTopic.prev.id, "bip460");
+  assert.equal(fromTopic.prev.id, "hashstone-waystone");
   assert.equal(fromTopic.next.id, "bip110");
+  const fromHome = adjacentProposals("hashstone-waystone", FALLBACK_PROPOSALS);
+  assert.equal(fromHome.prev.id, "bip460");
+  assert.equal(fromHome.next.id, "quantum-freeze");
 });
 
 test("mapApiProposal uses validated theme_key only", () => {
@@ -161,7 +167,7 @@ test("invalid URL proposal falls back to the landing galaxy", () => {
 test("distant galaxies are every accessible non-active proposal", () => {
   const active = "bip54";
   const distant = FALLBACK_PROPOSALS.filter((p) => p.enabled && p.id !== active).map((p) => p.id);
-  assert.deepEqual(distant, ["quantum-freeze", "bip110", "bip448", "bip460"]);
+  assert.deepEqual(distant, ["hashstone-waystone", "quantum-freeze", "bip110", "bip448", "bip460"]);
 });
 
 test("proposal subtitles explain what each galaxy covers", () => {
@@ -187,13 +193,13 @@ test("proposalGithubUrl maps known BIPs and rejects unknowns", () => {
 
 test("BIP-460 is present after BIP-448 in the fallback catalog", () => {
   const ids = FALLBACK_PROPOSALS.filter((p) => p.enabled).map((p) => p.id);
-  assert.deepEqual(ids, ["quantum-freeze", "bip110", "bip54", "bip448", "bip460"]);
+  assert.deepEqual(ids, ["hashstone-waystone", "quantum-freeze", "bip110", "bip54", "bip448", "bip460"]);
   const bip460 = FALLBACK_PROPOSALS.find((p) => p.id === "bip460");
   assert.equal(bip460?.bipNumber, 460);
   assert.equal(bip460?.shortName, "BIP460");
   assert.equal(bip460?.title, "BIP-460");
   assert.equal(bip460?.adminOnly, false);
-  assert.equal(bip460?.order, 4);
+  assert.equal(bip460?.order, 5);
   assert.equal(bip460?.themeKey, "nebula-yellow");
   assert.equal(bip460?.status, "ongoing");
   assert.equal(FALLBACK_PROPOSALS.find((p) => p.id === "bip110")?.status, "final");
@@ -203,7 +209,7 @@ test("every enabled galaxy stays listed for the dropdown, in stable catalog orde
   // Background shortcuts are gone; the dropdown (listEnabledProposals) is the
   // in-galaxy route to every question, including the active one.
   const ids = listEnabledProposals(FALLBACK_PROPOSALS).map((p) => p.id);
-  assert.deepEqual(ids, ["quantum-freeze", "bip110", "bip54", "bip448", "bip460"]);
+  assert.deepEqual(ids, ["hashstone-waystone", "quantum-freeze", "bip110", "bip54", "bip448", "bip460"]);
 });
 
 test("statistics labels and modal copy follow proposal status", () => {

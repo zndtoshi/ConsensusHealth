@@ -59,6 +59,9 @@ const realBackendEnv: Record<string, string> = {
   X_OAUTH_MOCK_NAME: process.env.X_OAUTH_MOCK_NAME?.trim() || "E2E Mock User",
   // Low dual write ceiling so real IP/account 429 tests finish quickly (test mode only).
   E2E_STANCE_WRITE_MAX: process.env.E2E_STANCE_WRITE_MAX?.trim() || "3",
+  // Strict-test-mode private draft fixture (server/src/proposalCatalog.ts): keeps
+  // private-draft access coverage without any production admin-only seed.
+  E2E_PRIVATE_DRAFT_FIXTURE: "1",
   E2E_REAL_BACKEND: "1",
 };
 

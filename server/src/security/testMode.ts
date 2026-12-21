@@ -49,6 +49,7 @@ const TEST_SWITCH_KEYS = [
   "X_OAUTH_MOCK_HANDLE",
   "X_OAUTH_MOCK_NAME",
   "X_OAUTH_MOCK_AVATAR",
+  "E2E_PRIVATE_DRAFT_FIXTURE",
 ] as const;
 
 function productionForbiddenTestSwitches(env: EnvLike): string[] {

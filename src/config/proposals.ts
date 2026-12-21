@@ -44,7 +44,7 @@ export type ProposalConfig = {
 export const DEFAULT_PROPOSAL_ID: ProposalId = "bip110";
 
 /** Galaxy shown on `/` and for unknown routes. Frontend-only; never sent to the server as a default. */
-export const LANDING_PROPOSAL_ID: ProposalId = "quantum-freeze";
+export const LANDING_PROPOSAL_ID: ProposalId = "hashstone-waystone";
 
 /** Allowed shape for non-BIP topic ids/slugs (mirrors the server pattern). */
 export const TOPIC_ID_PATTERN = /^[a-z][a-z0-9-]{1,63}$/;
@@ -83,13 +83,29 @@ export function isOngoingProposal(proposal: { status?: unknown } | null | undefi
 /** Offline / pre-fetch fallback — keep in sync with server seed catalog. */
 export const FALLBACK_PROPOSALS: ProposalConfig[] = [
   {
+    // Homepage question (LANDING_PROPOSAL_ID); wording from proposalPresentation.
+    id: "hashstone-waystone",
+    bipNumber: null,
+    kind: "topic",
+    shortName: "Hashstone or Waystone?",
+    title: "Hashstone or Waystone?",
+    description: "Which Bitcoin signature upgrade do you prefer?",
+    order: 0,
+    enabled: true,
+    adminOnly: false,
+    status: "ongoing",
+    themeKey: "nebula-silver",
+    visualTheme: getTheme("nebula-silver"),
+    emptyMessage: "No preferences recorded yet.",
+  },
+  {
     id: "quantum-freeze",
     bipNumber: null,
     kind: "topic",
     shortName: "Coin freeze",
     title: "Coin freeze",
     description: "Freeze coins to prevent quantum theft?",
-    order: 0,
+    order: 1,
     enabled: true,
     adminOnly: false,
     status: "ongoing",
@@ -104,7 +120,7 @@ export const FALLBACK_PROPOSALS: ProposalConfig[] = [
     shortName: "BIP110",
     title: "BIP-110",
     description: "Reduced Data Temporary Softfork",
-    order: 1,
+    order: 2,
     enabled: true,
     adminOnly: false,
     status: "final",
@@ -119,7 +135,7 @@ export const FALLBACK_PROPOSALS: ProposalConfig[] = [
     shortName: "BIP54",
     title: "BIP-54",
     description: "Consensus Cleanup — fixes long-standing consensus vulnerabilities",
-    order: 2,
+    order: 3,
     enabled: true,
     adminOnly: false,
     status: "ongoing",
@@ -135,7 +151,7 @@ export const FALLBACK_PROPOSALS: ProposalConfig[] = [
     title: "BIP-448",
     description:
       "Taproot-native rebindable transactions and covenant building blocks for scalable payment protocols",
-    order: 3,
+    order: 4,
     enabled: true,
     adminOnly: false,
     status: "ongoing",
@@ -151,7 +167,7 @@ export const FALLBACK_PROPOSALS: ProposalConfig[] = [
     title: "BIP-460",
     description:
       "Cross-Input Signature Aggregation — improves transaction efficiency and can strengthen privacy by aggregating signatures across inputs",
-    order: 4,
+    order: 5,
     enabled: true,
     adminOnly: false,
     status: "ongoing",

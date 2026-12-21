@@ -709,7 +709,8 @@ test.describe("10b — Name the PoW change fork page retired", () => {
   }
 
   async function expectLandingGalaxy(page: Page) {
-    await expect(page.locator(".galaxyHeaderNav__current")).toHaveText("Coin freeze", { timeout: 30_000 });
+    // The homepage question (landing galaxy).
+    await expect(page.locator(".galaxyHeaderNav__current")).toHaveText("Hashstone or Waystone?", { timeout: 30_000 });
     expect(new URL(page.url()).pathname).toBe("/");
     await expect(page.getByRole("heading", { name: "Name the PoW change fork" })).toHaveCount(0);
     await expect(page.getByText("Hidden galaxy")).toHaveCount(0);

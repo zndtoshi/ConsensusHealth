@@ -446,3 +446,56 @@ export function stanceColors(proposal: ProposalLike, surface: StanceColorSurface
 export function proposalNoun(proposal: ProposalLike): string {
   return getProposalPresentation(proposal).noun;
 }
+
+/**
+ * Published wording for the homepage question "Hashstone or Waystone?". It is
+ * public, so it ships with the frontend (the startup fallback answers with the
+ * right labels before the catalog arrives). It must equal the server seed's
+ * presentation exactly (unit-tested) and pass the same sanitizer.
+ */
+export const HASHSTONE_WAYSTONE_PRESENTATION_DTO = {
+  answer_noun: "preference",
+  question: "Which Bitcoin signature upgrade do you prefer?",
+  palette: "preference",
+  labels: {
+    against: { full: "Hashstone", short: "Hashstone" },
+    neutral: { full: "No preference yet", short: "No preference yet" },
+    approve: { full: "Waystone", short: "Waystone" },
+  },
+  marks: { against: "hash-stone", approve: "waymarker" },
+  scope:
+    "Both drafts propose P2MR, a new output that commits to its spending rules through a hash, and both would add P-521 signatures and SHRINCS hash-based signatures. They differ in how the new output combines key types.",
+  comparison: [
+    {
+      stance: "against",
+      heading: "Hashstone",
+      body:
+        "Its developers prioritize minimal change and flexibility for wallets and users. Today's secp256k1 signatures can be used on their own in the new output, and additional signatures can be combined in script.",
+    },
+    {
+      stance: "approve",
+      heading: "Waystone",
+      body:
+        "Its developers want adopting the new output to move beyond relying only on today's curve. Key-type combinations are built in: P-521, SHRINCS or both, optionally with an additional secp256k1 signature, but not secp256k1 on its own. The current draft drops the mandatory Tripwire backup to ease adoption.",
+    },
+  ],
+  context: [
+    {
+      heading: "Keep in mind",
+      body:
+        "Both are proposals, not active rules. Neither is a coin freeze, and neither would force existing coins to migrate. “No preference yet” is a recorded answer, not a vote for either draft.",
+    },
+  ],
+  sources: [
+    { label: "Hashstone (hashstone.org)", href: "https://hashstone.org/" },
+    {
+      label: "Waystone proposal (Delving Bitcoin)",
+      href: "https://delvingbitcoin.org/t/waystone-bitcoin-cryptography-upgrade-proposal/3789",
+    },
+  ],
+} as const;
+
+{
+  const published = sanitizeServerPresentation(HASHSTONE_WAYSTONE_PRESENTATION_DTO);
+  if (published) TOPIC_PRESENTATIONS["hashstone-waystone"] = published;
+}

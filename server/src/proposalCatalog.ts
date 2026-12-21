@@ -1,3 +1,5 @@
+import { isEnvSwitchEnabled, isStrictTestMode } from "./security/testMode.js";
+
 /**
  * Server proposal catalog seed + theme keys.
  * Database `proposals` table is authoritative at runtime; this seed syncs on migrate.
@@ -93,85 +95,21 @@ export const CONSENSUS_UNIVERSE_ADVISORY_LOCK_KEY = 0x4348_554e; // "CHUN"
 
 export const CONSENSUS_UNIVERSE_MIGRATION_VERSION = "2026-07-consensus-universe-v1";
 
-export const PROPOSAL_SEEDS: ProposalSeedConfig[] = [
+/** Production catalog seeds. The homepage question comes first. */
+const PRODUCTION_PROPOSAL_SEEDS: ProposalSeedConfig[] = [
   {
-    id: "quantum-freeze",
-    bipNumber: null,
-    shortName: "Coin freeze",
-    title: "Coin freeze",
-    description: "Freeze coins to prevent quantum theft?",
-    order: 0,
-    enabled: true,
-    adminOnly: false,
-    status: "ongoing",
-    themeKey: "nebula-blue",
-    emptyMessage: "No answers yet. Be the first to answer this question.",
-  },
-  {
-    id: "bip110",
-    bipNumber: 110,
-    shortName: "BIP110",
-    title: "BIP-110",
-    description: "Reduced Data Temporary Softfork",
-    order: 1,
-    enabled: true,
-    adminOnly: false,
-    status: "final",
-    themeKey: "nebula-red",
-    emptyMessage: "Be the first to map this consensus galaxy.",
-  },
-  {
-    id: "bip54",
-    bipNumber: 54,
-    shortName: "BIP54",
-    title: "BIP-54",
-    description: "Consensus Cleanup — fixes long-standing consensus vulnerabilities",
-    order: 2,
-    enabled: true,
-    adminOnly: false,
-    status: "ongoing",
-    themeKey: "nebula-cyan",
-    emptyMessage: "Be the first to map this consensus galaxy.",
-  },
-  {
-    id: "bip448",
-    bipNumber: 448,
-    shortName: "BIP448",
-    title: "BIP-448",
-    description:
-      "Taproot-native rebindable transactions and covenant building blocks for scalable payment protocols",
-    order: 3,
-    enabled: true,
-    adminOnly: false,
-    status: "ongoing",
-    themeKey: "nebula-violet",
-    emptyMessage: "Be the first to map this consensus galaxy.",
-  },
-  {
-    id: "bip460",
-    bipNumber: 460,
-    shortName: "BIP460",
-    title: "BIP-460",
-    description:
-      "Cross-Input Signature Aggregation — improves transaction efficiency and can strengthen privacy by aggregating signatures across inputs",
-    order: 4,
-    enabled: true,
-    adminOnly: false,
-    status: "ongoing",
-    themeKey: "nebula-yellow",
-    emptyMessage: "Be the first to map this consensus galaxy.",
-  },
-  {
-    // Private draft: only the privileged editor can discover, open or answer it.
+    // Public homepage question (the frontend landing galaxy). Published from
+    // the former private draft with the same id: boot seed sync promotes the
+    // existing row in place, keeping every recorded preference.
     id: "hashstone-waystone",
     bipNumber: null,
     shortName: "Hashstone or Waystone?",
     title: "Hashstone or Waystone?",
     description: "Which Bitcoin signature upgrade do you prefer?",
-    order: 5,
+    order: 0,
     enabled: true,
-    adminOnly: true,
-    status: "draft",
+    adminOnly: false,
+    status: "ongoing",
     themeKey: "nebula-silver",
     emptyMessage: "No preferences recorded yet.",
     presentation: {
@@ -216,7 +154,122 @@ export const PROPOSAL_SEEDS: ProposalSeedConfig[] = [
       ],
     },
   },
+  {
+    id: "quantum-freeze",
+    bipNumber: null,
+    shortName: "Coin freeze",
+    title: "Coin freeze",
+    description: "Freeze coins to prevent quantum theft?",
+    order: 1,
+    enabled: true,
+    adminOnly: false,
+    status: "ongoing",
+    themeKey: "nebula-blue",
+    emptyMessage: "No answers yet. Be the first to answer this question.",
+  },
+  {
+    id: "bip110",
+    bipNumber: 110,
+    shortName: "BIP110",
+    title: "BIP-110",
+    description: "Reduced Data Temporary Softfork",
+    order: 2,
+    enabled: true,
+    adminOnly: false,
+    status: "final",
+    themeKey: "nebula-red",
+    emptyMessage: "Be the first to map this consensus galaxy.",
+  },
+  {
+    id: "bip54",
+    bipNumber: 54,
+    shortName: "BIP54",
+    title: "BIP-54",
+    description: "Consensus Cleanup — fixes long-standing consensus vulnerabilities",
+    order: 3,
+    enabled: true,
+    adminOnly: false,
+    status: "ongoing",
+    themeKey: "nebula-cyan",
+    emptyMessage: "Be the first to map this consensus galaxy.",
+  },
+  {
+    id: "bip448",
+    bipNumber: 448,
+    shortName: "BIP448",
+    title: "BIP-448",
+    description:
+      "Taproot-native rebindable transactions and covenant building blocks for scalable payment protocols",
+    order: 4,
+    enabled: true,
+    adminOnly: false,
+    status: "ongoing",
+    themeKey: "nebula-violet",
+    emptyMessage: "Be the first to map this consensus galaxy.",
+  },
+  {
+    id: "bip460",
+    bipNumber: 460,
+    shortName: "BIP460",
+    title: "BIP-460",
+    description:
+      "Cross-Input Signature Aggregation — improves transaction efficiency and can strengthen privacy by aggregating signatures across inputs",
+    order: 5,
+    enabled: true,
+    adminOnly: false,
+    status: "ongoing",
+    themeKey: "nebula-yellow",
+    emptyMessage: "Be the first to map this consensus galaxy.",
+  },
 ];
+
+/**
+ * Test-only private draft fixture: a genuinely recognized admin-only topic, so
+ * private-draft access policy stays covered without shipping a live draft.
+ * Exists only in strict test mode (NODE_ENV=test + CONSENSUSHEALTH_E2E) with
+ * E2E_PRIVATE_DRAFT_FIXTURE enabled; production refuses to start with either set.
+ */
+export const PRIVATE_DRAFT_FIXTURE_ID: ProposalId = "fixture-private-draft";
+
+const PRIVATE_DRAFT_FIXTURE_SEED: ProposalSeedConfig = {
+  id: PRIVATE_DRAFT_FIXTURE_ID,
+  bipNumber: null,
+  shortName: "Fixture draft question",
+  title: "Fixture draft question",
+  description: "Which fixture option do you prefer?",
+  order: 90,
+  enabled: true,
+  adminOnly: true,
+  status: "draft",
+  themeKey: "nebula-silver",
+  emptyMessage: "No fixture preferences recorded yet.",
+  presentation: {
+    answer_noun: "preference",
+    question: "Which fixture option do you prefer?",
+    palette: "preference",
+    labels: {
+      against: { full: "Fixture left", short: "Fixture left" },
+      neutral: { full: "Fixture undecided", short: "Fixture undecided" },
+      approve: { full: "Fixture right", short: "Fixture right" },
+    },
+    marks: { against: "hash-stone", approve: "waymarker" },
+    scope: "Fixture scope paragraph shown only to the privileged editor.",
+    comparison: [
+      { stance: "against", heading: "Fixture left", body: "Fixture left description." },
+      { stance: "approve", heading: "Fixture right", body: "Fixture right description." },
+    ],
+    context: [{ heading: "Fixture note", body: "Fixture context paragraph." }],
+    sources: [{ label: "Fixture source", href: "https://example.org/fixture" }],
+  },
+};
+
+export function privateDraftFixtureEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return isStrictTestMode(env) && isEnvSwitchEnabled(env.E2E_PRIVATE_DRAFT_FIXTURE);
+}
+
+export const PROPOSAL_SEEDS: ProposalSeedConfig[] = privateDraftFixtureEnabled()
+  ? [...PRODUCTION_PROPOSAL_SEEDS, PRIVATE_DRAFT_FIXTURE_SEED]
+  : PRODUCTION_PROPOSAL_SEEDS;
 
 const BY_ID = new Map(PROPOSAL_SEEDS.map((p) => [p.id, p]));
 const BY_NUMBER = new Map(

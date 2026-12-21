@@ -59,9 +59,24 @@ const E2E_LOGIN_ROUTE_PATTERN = "**/auth/x/login*";
  */
 export async function attachE2ELoginRoute(
   page: Page,
-  opts: { e2eUser?: string; e2eFail?: "token" | "deny" | "expired" }
+  opts: {
+    e2eUser?: string;
+    e2eFail?: "token" | "deny" | "expired";
+    /**
+     * Retire the interceptor as soon as the one login navigation has been
+     * continued, so no route change overlaps the callback redirect and the
+     * fresh post-login document boot. The returned detach is then a no-op.
+     */
+    once?: boolean;
+  }
 ): Promise<DetachRoute> {
   const context = page.context();
+  let attached = true;
+  const detach = async () => {
+    if (!attached) return;
+    attached = false;
+    await context.unroute(E2E_LOGIN_ROUTE_PATTERN, handler);
+  };
   const handler = async (route: Route) => {
     const req = route.request();
     let url: URL;
@@ -82,11 +97,10 @@ export async function attachE2ELoginRoute(
     if (opts.e2eUser) url.searchParams.set("e2e_user", opts.e2eUser);
     if (opts.e2eFail) url.searchParams.set("e2e_fail", opts.e2eFail);
     await route.continue({ url: url.toString() });
+    if (opts.once) await detach();
   };
   await context.route(E2E_LOGIN_ROUTE_PATTERN, handler);
-  return async () => {
-    await context.unroute(E2E_LOGIN_ROUTE_PATTERN, handler);
-  };
+  return detach;
 }
 
 export type OAuthPopupCapture = {
@@ -462,7 +476,7 @@ export async function fetchStanceHistoryItems(page: Page, proposal: string, hand
 export async function skipNewStancesIntro(page: Page) {
   await page.addInitScript(() => {
     const far = JSON.stringify({ eventId: 2_000_000_000, createdAt: "2099-01-01T00:00:00.000Z" });
-    for (const id of ["bip110", "bip54", "bip448", "bip460", "quantum-freeze"]) {
+    for (const id of ["bip110", "bip54", "bip448", "bip460", "quantum-freeze", "hashstone-waystone"]) {
       try {
         localStorage.setItem(`consensus_health_last_seen_stance_event_v3:${id}`, far);
       } catch {
