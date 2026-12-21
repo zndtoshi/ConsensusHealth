@@ -10,7 +10,7 @@ CI runs automated Playwright launch E2E against a real API + Postgres (`e2e/laun
 - [ ] `/bip/54`, `/bip/110`, `/bip/448`, `/bip/460` each show the matching galaxy / header label, with Against / Neutral / Approve wording unchanged
 - [ ] `/privacy`, `/terms`, `/how-it-works` open the info panel; Esc or Close returns to the view it was opened from (opened directly: `/`) without a full reload
 - [ ] `robots.txt` and `sitemap.xml` are reachable
-- [ ] `og-card.png` returns 200 (SVG may remain as an optional alternate)
+- [ ] The homepage's raw HTML names the default debate in both social previews; its versioned PNG returns 200. Other galaxies retain the generic card.
 
 ## API
 

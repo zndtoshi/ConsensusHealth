@@ -25,7 +25,7 @@
     "lint:launch": "node scripts/lint-launch.mjs",
     "check:secrets": "node scripts/check-secrets.mjs",
     "smoke:static": "node scripts/launch-static-smoke.mjs",
-    "og:generate": "node scripts/generate-og-card.mjs",
+    "og:generate": "node --import tsx scripts/generate-og-card.mjs",
     "preview": "vite preview",
     "prune:stanced": "node scripts/prune_to_stanced_accounts.js"
   },

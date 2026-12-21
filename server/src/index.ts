@@ -2504,6 +2504,7 @@ if (IS_PROD || E2E_SERVE_DIST) {
   if (!fs.existsSync(DIST_PATH)) {
     console.warn(`[ConsensusHealth server] dist folder not found at ${DIST_PATH}. Run: npm run build`);
   } else {
+    const landingSharePath = fs.readFileSync(path.join(DIST_PATH, "landing-share-path.txt"), "utf8").trim();
     app.use(
       express.static(DIST_PATH, {
         index: false,
@@ -2517,9 +2518,10 @@ if (IS_PROD || E2E_SERVE_DIST) {
         },
       })
     );
-    app.get(/^(?!\/(?:api|auth|dev)(?:\/|$)).*$/, (_req, res) => {
+    app.get(/^(?!\/(?:api|auth|dev)(?:\/|$)).*$/, (req, res) => {
       res.setHeader("Cache-Control", "no-cache");
-      res.sendFile(path.join(DIST_PATH, "index.html"));
+      const route = req.path.replace(/\/+$/, "") || "/";
+      res.sendFile(path.join(DIST_PATH, route === "/" || route === landingSharePath ? "index.html" : "spa.html"));
     });
   }
 }

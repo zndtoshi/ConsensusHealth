@@ -1,3 +1,5 @@
+import React from "react";
+
 /**
  * Small original identity marks for answers of a comparison question. Shapes
  * only (no names or question text live here); the answer's name is always

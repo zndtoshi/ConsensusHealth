@@ -1,75 +1,93 @@
-#!/usr/bin/env node
-/**
- * Generate public/og-card.png (1200x630) from a simple branded HTML canvas via Playwright.
- * Run: node scripts/generate-og-card.mjs
- */
-import { chromium } from "@playwright/test";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+/** Build the public homepage preview from the same catalog as the landing view.
+ * Runs after Vite; no browser, live API, account data or network access needed. */
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import sharp from "sharp";
+import { ProposalMark } from "../src/components/ProposalMark.jsx";
+import { FALLBACK_PROPOSALS, proposalPath, resolveLandingProposalId } from "../src/config/proposals.ts";
+import { stanceColor, stanceMark } from "../src/config/proposalPresentation.ts";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const outPath = join(root, "public", "og-card.png");
+const dist = new URL("../dist/", import.meta.url);
+const origin = "https://consensus.health";
+const fontfile = fileURLToPath(new URL("./assets/share-card/DejaVuSans-Bold.ttf", import.meta.url));
+const xml = s => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+const publicCatalog = FALLBACK_PROPOSALS.filter(p => p.enabled && !p.adminOnly && p.status !== "draft");
+const proposal = publicCatalog.find(p => p.id === resolveLandingProposalId(publicCatalog));
+if (!proposal) throw new Error("No public landing galaxy to share");
+const { title, description } = proposal;
+const inks = ["against", "approve"].map(side =>
+  stanceMark(proposal, side) ? stanceColor(proposal, side) : proposal.visualTheme.accent);
 
-const html = `<!doctype html>
-<html>
-<head>
-<meta charset="utf-8" />
-<style>
-  html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; }
-  canvas { display: block; width: 1200px; height: 630px; }
-</style>
-</head>
-<body>
-<canvas id="c" width="1200" height="630"></canvas>
-<script>
-  const c = document.getElementById('c');
-  const ctx = c.getContext('2d');
-  const g = ctx.createRadialGradient(600, 80, 40, 600, 280, 520);
-  g.addColorStop(0, '#1e3a5f');
-  g.addColorStop(0.45, '#0b1220');
-  g.addColorStop(1, '#020617');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 1200, 630);
-  const stars = [[220,420,3],[340,500,2],[980,180,2.5],[1080,390,2],[860,520,1.8]];
-  for (const [x,y,r] of stars) {
-    ctx.beginPath();
-    ctx.fillStyle = 'rgba(147,197,253,0.7)';
-    ctx.arc(x,y,r,0,Math.PI*2);
-    ctx.fill();
+// Render and measure real text with the bundled font; long future titles and
+// subtitles wrap and shrink to stay inside their own box.
+async function label(value, color, size, box, align = "center") {
+  for (; size >= 12; size -= 2) {
+    const { data, info } = await sharp({ text: {
+      text: `<span foreground="${color}">${xml(value)}</span>`, fontfile,
+      font: `DejaVu Sans Bold ${size}`, dpi: 72, width: box.w,
+      align, wrap: "word-char", rgba: true,
+    } }).png().toBuffer({ resolveWithObject: true });
+    if (info.height <= box.h && info.width <= box.w) return {
+      input: data, left: box.x + (align === "left" ? 0 : Math.floor((box.w - info.width) / 2)),
+      top: box.y + Math.floor((box.h - info.height) / 2),
+    };
   }
-  ctx.save();
-  ctx.translate(200, 240);
-  ctx.rotate(Math.PI/4);
-  ctx.fillStyle = '#1AAA50';
-  ctx.fillRect(-70, -70, 140, 70);
-  ctx.fillStyle = '#E81E26';
-  ctx.fillRect(-70, 0, 140, 70);
-  ctx.restore();
-  ctx.fillStyle = '#f8fafc';
-  ctx.font = '700 64px Georgia, Times New Roman, serif';
-  ctx.fillText('Consensus Health', 360, 290);
-  ctx.fillStyle = '#cbd5e1';
-  ctx.font = '500 28px Segoe UI, Helvetica, Arial, sans-serif';
-  ctx.fillText('Galaxies of public Bitcoin stances', 360, 350);
-  const accent = ctx.createLinearGradient(360, 0, 780, 0);
-  accent.addColorStop(0, 'rgba(248,113,113,0)');
-  accent.addColorStop(0.5, '#93c5fd');
-  accent.addColorStop(1, 'rgba(74,222,128,0)');
-  ctx.fillStyle = accent;
-  ctx.fillRect(360, 380, 420, 3);
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '500 22px Segoe UI, Helvetica, Arial, sans-serif';
-  ctx.fillText('consensus.health', 360, 430);
-</script>
-</body>
-</html>`;
+  throw new Error("Share card text does not fit: " + value);
+}
 
-mkdirSync(dirname(outPath), { recursive: true });
-const browser = await chromium.launch();
-const page = await browser.newPage({ viewport: { width: 1200, height: 630 } });
-await page.setContent(html, { waitUntil: "load" });
-const buf = await page.locator("canvas").screenshot({ type: "png" });
-writeFileSync(outPath, buf);
-await browser.close();
-console.log(`Wrote ${outPath} (${buf.length} bytes)`);
+function emblem(side, x, ink) {
+  const key = stanceMark(proposal, side);
+  if (!key) return "";
+  const mark = renderToStaticMarkup(createElement(ProposalMark, { mark: key, size: 106 }));
+  return `<g transform="translate(${x} 260)" color="${ink}">
+    <circle cx="53" cy="53" r="66" fill="${ink}" fill-opacity=".06" stroke="${ink}" stroke-opacity=".26"/>
+    ${mark}</g>`;
+}
+const logo = (await readFile(new URL("../public/favicon.svg", import.meta.url), "utf8"))
+  .replace('width="64" height="64"', 'width="34" height="34"');
+const stars = Array.from({ length: 80 }, (_, i) =>
+  `<circle cx="${(i * 391 + i*i*3) % 1200}" cy="${(i * 163 + i*i*7) % 630}" r="${i % 5 ? 1 : 1.7}" opacity="${i % 3 ? ".24" : ".46"}"/>`).join("");
+const backdrop = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630">
+  <defs><radialGradient id="h"><stop stop-color="${inks[0]}" stop-opacity=".17"/><stop offset="1" stop-color="${inks[0]}" stop-opacity="0"/></radialGradient>
+  <radialGradient id="w"><stop stop-color="${inks[1]}" stop-opacity=".17"/><stop offset="1" stop-color="${inks[1]}" stop-opacity="0"/></radialGradient></defs>
+  <rect width="1200" height="630" fill="#0b1120"/>
+  <ellipse cx="68" cy="330" rx="532" ry="400" fill="url(#h)"/><ellipse cx="1132" cy="330" rx="532" ry="400" fill="url(#w)"/>
+  <g fill="#c9d2ee">${stars}</g><g transform="translate(56 46)">${logo}</g>
+  <path d="M56 107H1144 M56 525H1144" stroke="#adb9d3" stroke-opacity=".18"/>
+  ${emblem("against", 88, inks[0])}${emblem("approve", 1006, inks[1])}</svg>`;
+const png = await sharp(Buffer.from(backdrop)).composite(await Promise.all([
+  label("Consensus Health", "#e7edf8", 23, { x: 102, y: 44, w: 450, h: 38 }, "left"),
+  label("BITCOIN DEBATE", "#bccbe0", 17, { x: 270, y: 175, w: 660, h: 38 }),
+  label(title, "#f8faff", 54, { x: 222, y: 215, w: 756, h: 134 }),
+  label(description, "#c7d4e5", 26, { x: 208, y: 355, w: 784, h: 102 }),
+  label("consensus.health", "#aebed4", 19, { x: 270, y: 547, w: 660, h: 32 }),
+])).png().toBuffer();
+
+const digest = createHash("sha256").update(png).digest("hex").slice(0, 16);
+const file = `assets/share-${proposal.id}-${digest}.png`;
+const image = `${origin}/${file}`;
+const alt = `${title} ${description} — Consensus Health`;
+const tags = Object.entries({
+  "og:title": title, "og:description": description, "og:url": origin + "/",
+  "og:image": image, "og:image:width": "1200", "og:image:height": "630",
+  "og:image:type": "image/png", "og:image:alt": alt,
+  "twitter:card": "summary_large_image", "twitter:title": title,
+  "twitter:description": description, "twitter:image": image, "twitter:image:alt": alt,
+}).map(([k, v]) => `<meta ${k.startsWith("og:") ? "property" : "name"}="${k}" content="${xml(v)}" />`).join("\n    ");
+const index = new URL("index.html", dist);
+const generic = new URL("spa.html", dist);
+// Vite empties dist for every build. Keep the generic shell for other links;
+// don't overwrite it when regenerating the preview against an existing build.
+await copyFile(index, generic, constants.COPYFILE_EXCL).catch(e => { if (e.code !== "EEXIST") throw e; });
+const template = await readFile(generic, "utf8");
+const slot = /<!-- share-card:start -->[\s\S]*?<!-- share-card:end -->/;
+if (!slot.test(template)) throw new Error("Missing share card slot in built HTML");
+await mkdir(new URL("assets/", dist), { recursive: true });
+await writeFile(new URL(file, dist), png);
+await writeFile(index, template.replace(slot, () => tags));
+await writeFile(new URL("landing-share-path.txt", dist), proposalPath(proposal.id, publicCatalog));
+console.log(`Homepage share card: ${title} → /${file}`);

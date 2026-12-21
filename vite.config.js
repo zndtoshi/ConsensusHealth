@@ -1,10 +1,18 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import { execFileSync } from 'node:child_process'
 
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
     react(),
+    {
+      name: "homepage-share-card",
+      apply: "build",
+      closeBundle() {
+        execFileSync(process.execPath, ["--import", "tsx", "scripts/generate-og-card.mjs"], { stdio: "inherit" });
+      },
+    },
     {
       name: "avatars-cache-control",
       configureServer(server) {

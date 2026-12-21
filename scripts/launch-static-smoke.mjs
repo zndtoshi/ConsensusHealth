@@ -9,6 +9,8 @@ import { join } from "node:path";
 const dist = join(process.cwd(), "dist");
 const required = [
   "index.html",
+  "spa.html",
+  "landing-share-path.txt",
   "robots.txt",
   "sitemap.xml",
   "og-card.png",
