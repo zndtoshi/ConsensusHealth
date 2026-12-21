@@ -107,7 +107,7 @@ import {
 } from "./config/proposals";
 import { computeSelectionDisplacement as computeLocalSelectionDisplacement } from "./utils/selectionDisplacement";
 import { SelectionTransitions } from "./utils/selectionTransitions";
-import { CLOUD_LABEL_FONT, placeCloudLabels } from "./utils/cloudLabels";
+import { CLOUD_LABEL_FONT, COMPARISON_LABEL_STANCES, placeCloudLabels } from "./utils/cloudLabels";
 import {
   clearAccountCloudTitlesPending,
   createCloudTitleIntro,
@@ -6263,8 +6263,9 @@ export default function App() {
     // Coin freeze captions are paint-only, in CSS pixels. They never participate
     // in the simulation, fitting or selection displacement. Shown once per viewer
     // (4 s on screen, then faded and hidden for good: cloudTitleIntro.ts).
-    if (cloudTitleIntroRef.current.wantsCaptions()) {
-      if (activeProposalRef.current?.id === "quantum-freeze" && captionsAllowed) {
+    const comparison = activeProposalRef.current?.id === "hashstone-waystone";
+    if (comparison || cloudTitleIntroRef.current.wantsCaptions()) {
+      if (comparison || (activeProposalRef.current?.id === "quantum-freeze" && captionsAllowed)) {
         ctx.save();
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.font = CLOUD_LABEL_FONT;
@@ -6274,10 +6275,11 @@ export default function App() {
           frameAvatars.filter((a) => a.node).map((a) => ({
             x: a.x, y: a.y, side: a.side, stance: getNodeStance(a.node, labels),
           })),
-          cw, ch, stanceShortLabels(activeProposalRef.current), (text) => ctx.measureText(text).width
+          cw, ch, stanceShortLabels(activeProposalRef.current), (text) => ctx.measureText(text).width,
+          comparison ? COMPARISON_LABEL_STANCES : undefined
         );
         const onScreen = captions.length > 0 && document.visibilityState !== "hidden";
-        const alpha = stepCloudTitles(onScreen);
+        const alpha = comparison ? 1 : stepCloudTitles(onScreen);
         if (alpha > 0) {
           ctx.globalAlpha = 0.85 * alpha;
           for (const caption of captions) {
@@ -6496,6 +6498,9 @@ export default function App() {
       const baseSide = item.stagingSidePx || Math.max(8, item.finalSide * viewIntro.scale);
       const shell = document.createElement("div");
       shell.className = `newStancesFlightAvatar newStancesFlightAvatar--${item.stance}`;
+      const aura = intro.auras[item.stance];
+      shell.style.setProperty("--intro-border", aura.border);
+      shell.style.setProperty("--intro-glow", aura.glow);
       shell.style.width = `${baseSide}px`;
       shell.style.height = `${baseSide}px`;
       shell.dataset.xUserId = item.xUserId;
@@ -6837,6 +6842,8 @@ export default function App() {
     // The intro freezes the graph at the current camera: stop any view reset first.
     cancelViewReset();
     intro.active = true;
+    intro.auras = Object.fromEntries(["against", "neutral", "approve"].map((stance) =>
+      [stance, introStanceAura(stance, activeProposalRef.current)]));
     intro.startedAt = performance.now();
     intro.lastPhase = "fade-in";
     intro.flightDomActive = false;
@@ -6852,6 +6859,9 @@ export default function App() {
     // entrance animation re-triggers on this fresh appearance.
     const panelElReset = introPanelRef.current;
     if (panelElReset) {
+      for (const [stance, aura] of Object.entries(intro.auras)) {
+        panelElReset.style.setProperty(`--intro-${stance}`, aura.border);
+      }
       panelElReset.style.transition = "none";
       panelElReset.style.opacity = "0";
       panelElReset.style.display = "none";
@@ -6956,7 +6966,7 @@ export default function App() {
       const drawX = pos.sx - sidePx / 2;
       const drawY = pos.sy - sidePx / 2;
       const rOv = Math.min(14, sidePx * 0.22);
-      const aura = introStanceAura(item.stance, preferenceProposalOrUndefined(activeProposalRef.current));
+      const aura = intro.auras[item.stance];
       ictx.save();
       ictx.globalAlpha = entrance.opacity;
       const img = drawableAvatar(resolveIntroAvatarUrl(item));

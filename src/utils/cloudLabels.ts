@@ -5,6 +5,7 @@ export const CLOUD_LABEL_FONT = "600 12px system-ui, sans-serif";
 export const CLOUD_LABEL_HEIGHT = 16;
 const EDGE = 8;
 const GAP = 10;
+export const COMPARISON_LABEL_STANCES = ["against", "approve"] as const;
 
 type Avatar = { x: number; y: number; side: number; stance: StanceKey };
 type Rect = { x: number; y: number; width: number; height: number };
@@ -16,12 +17,13 @@ export function placeCloudLabels(
   height: number,
   text: Record<StanceKey, string>,
   measure: (text: string) => number,
+  stances: readonly StanceKey[] = ["against", "neutral", "approve"],
 ): CloudLabel[] {
   const valid = avatars.filter((a) =>
     [a.x, a.y, a.side].every(Number.isFinite) && a.side > 0);
   const obstacles: Rect[] = valid.map((a) => ({ x: a.x, y: a.y, width: a.side, height: a.side }));
   const result: CloudLabel[] = [];
-  for (const stance of ["against", "neutral", "approve"] as const) {
+  for (const stance of stances) {
     const group = valid.filter((a) => a.stance === stance);
     if (!group.length) continue;
     const left = Math.min(...group.map((a) => a.x));

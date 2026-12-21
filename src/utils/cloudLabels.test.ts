@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CLOUD_LABEL_HEIGHT, placeCloudLabels } from "./cloudLabels";
+import { CLOUD_LABEL_HEIGHT, COMPARISON_LABEL_STANCES, placeCloudLabels } from "./cloudLabels";
 
 const words = { against: "Never freeze", neutral: "Undecided", approve: "Freeze coins" };
 const measure = (s: string) => s.length * 7;
@@ -15,6 +15,9 @@ test("one caption above each nonempty cloud, no counts and no avatar mutation", 
   const before = structuredClone(avatars);
   const labels = placeCloudLabels(avatars, 390, 700, words, measure);
   assert.deepEqual(labels.map((l) => l.text), Object.values(words));
+  const comparison = { against: "Hashstone", neutral: "No preference yet", approve: "Waystone" };
+  assert.deepEqual(placeCloudLabels(avatars, 390, 700, comparison, measure, COMPARISON_LABEL_STANCES)
+    .map(l => l.text), ["Hashstone", "Waystone"]);
   assert.deepEqual(avatars, before);
   for (const l of labels) {
     assert.equal(l.height, CLOUD_LABEL_HEIGHT);

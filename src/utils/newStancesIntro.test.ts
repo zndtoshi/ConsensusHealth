@@ -286,6 +286,15 @@ test("intro stance aura uses graph stance colors", () => {
   assert.equal(introStanceAura("against").border, "#ef4444");
   assert.equal(introStanceAura("approve").border, "#22c55e");
   assert.equal(introStanceAura("neutral").border, "#9ca3af");
+  assert.equal(introStanceAura("neutral", { id: "quantum-freeze" }).border, "#ffffff");
+  for (const [stance, color] of [
+    ["against", "#8b9bf5"], ["neutral", "#cbd2dc"], ["approve", "#38bdcc"],
+  ] as const) {
+    const aura = introStanceAura(stance, { id: "hashstone-waystone" });
+    assert.equal(aura.border, color);
+    assert.ok(aura.fill.startsWith(color));
+    assert.ok(aura.glow.startsWith(color));
+  }
 });
 
 test("intro aria labels preserve accessible names without visible handles", () => {

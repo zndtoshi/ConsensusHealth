@@ -1,7 +1,6 @@
 import type { NewStanceEvent } from "../api/newStances.js";
 import { NEW_STANCES_HEADING, NEW_STANCES_PUBLIC_ENABLED } from "../config/newStances.js";
-import { STANCE_COLORS } from "./stanceColors.js";
-import { answerNoun, stanceColor, stanceLabel, stancePaletteId } from "../config/proposalPresentation";
+import { answerNoun, stanceColor, stanceLabel } from "../config/proposalPresentation";
 
 /**
  * Legacy GLOBAL keys from when the intro only covered BIP110 (the API defaulted to
@@ -631,34 +630,12 @@ export function introStanceAura(
   stance: StanceKey,
   proposal?: Parameters<typeof stanceColor>[0]
 ): { border: string; glow: string; fill: string } {
-  if (proposal && stancePaletteId(proposal) === "preference") {
-    const border = stanceColor(proposal, stance, "base");
-    const rgb = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(border);
-    const [r, g, b] = rgb ? [1, 2, 3].map((i) => parseInt(rgb[i]!, 16)) : [203, 210, 220];
-    return {
-      border,
-      glow: `rgba(${r}, ${g}, ${b}, ${stance === "neutral" ? 0.26 : 0.42})`,
-      fill: `rgba(${r}, ${g}, ${b}, 0.14)`,
-    };
-  }
-  if (stance === "against") {
-    return {
-      border: STANCE_COLORS.against,
-      glow: "rgba(239, 68, 68, 0.42)",
-      fill: "rgba(239, 68, 68, 0.14)",
-    };
-  }
-  if (stance === "approve") {
-    return {
-      border: STANCE_COLORS.approve,
-      glow: "rgba(34, 197, 94, 0.42)",
-      fill: "rgba(34, 197, 94, 0.14)",
-    };
-  }
+  // Base palette entries are six-digit hex. Keep their hue through every phase.
+  const border = stanceColor(proposal, stance, "base");
   return {
-    border: STANCE_COLORS.neutral,
-    glow: "rgba(255, 255, 255, 0.24)",
-    fill: "rgba(156, 163, 175, 0.16)",
+    border,
+    glow: border + (stance === "neutral" ? "42" : "6b"),
+    fill: border + "24",
   };
 }
 

@@ -4,7 +4,7 @@
  * shown next to the mark, so the mark itself is decorative.
  *
  * - "hash-stone": a rounded stone with an etched hash.
- * - "waymarker": a standing waymarker stone with an etched upward arrow.
+ * - "waymarker": three stacked trail stones.
  *
  * Both share one 24×24 box, stroke weight and fill opacity so neither reads
  * as the favoured answer.
@@ -30,24 +30,11 @@ const MARKS = {
     </>
   ),
   waymarker: (
-    <>
-      <path
-        d="M7.6 19.6V9.4c0-3 2-5.2 4.4-5.2s4.4 2.2 4.4 5.2v10.2Z"
-        fill="currentColor"
-        fillOpacity="0.18"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinejoin="round"
-      />
-      <path
-        d="M4.6 19.9h14.8M9.8 12.3 12 10.1l2.2 2.2M12 10.5v6"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </>
+    <g fill="currentColor" fillOpacity="0.18" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round">
+      <path d="M10 7.8c-.9-.3-.8-1.7.1-2.5 1-.9 3.1-1.5 4.2-.9 1 .5 1.7 1.9 1.2 2.7-.5.9-4.4 1.1-5.5.7Z" />
+      <path d="M7.1 13.1c-1.3-.5-.7-2.5 1-3.1 1.6-.6 5.1-.7 7.2-.2 1.6.4 2.6 1.8 1.9 2.7-.9 1.1-8.4 1.3-10.1.6Z" />
+      <path d="M4.8 19.1c-1.5-.5-1.5-2 .3-3 2.5-1.3 10.8-1.7 13.4-.6 1.9.8 2.7 2.5 1.3 3.4-1.9 1.1-12.6 1-15 .2Z" />
+    </g>
   ),
 };
 

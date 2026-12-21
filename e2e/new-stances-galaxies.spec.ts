@@ -28,6 +28,9 @@ const SEEDS: Seed[] = [
   { h: "fns_b1", f: 70000, st: "approve", p: "bip460", ageSec: 15 },
   { h: "fns_b2", f: 5000, st: "against", p: "bip460", ageSec: 25 },
   { h: "fns_b3", f: 1200, st: "neutral", p: "bip460", ageSec: 35 },
+  { h: "fns_hash", f: 9000, st: "against", p: "hashstone-waystone", ageSec: 10 },
+  { h: "fns_none", f: 9000, st: "neutral", p: "hashstone-waystone", ageSec: 20 },
+  { h: "fns_way", f: 9000, st: "approve", p: "hashstone-waystone", ageSec: 30 },
 ];
 const QF_HANDLES = SEEDS.filter((s) => s.p === QF).map((s) => s.h);
 const B_HANDLES = SEEDS.filter((s) => s.p === "bip460").map((s) => s.h);
@@ -132,6 +135,43 @@ async function markSeenFar(page: Page, proposal: string) {
 
 test.describe("new stances on every galaxy (desktop)", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("comparison flight keeps cloud colors; only the two named clouds stay labeled", async ({ page }) => {
+    await page.addInitScript(() => {
+      const flight = new Map<string, string>();
+      const titles = new Set<string>();
+      Object.assign(window, { flight, titles });
+      new MutationObserver(() => {
+        for (const el of document.querySelectorAll<HTMLElement>(".newStancesFlightAvatar")) {
+          flight.set(el.dataset.xUserId!, getComputedStyle(el).borderTopColor);
+        }
+      }).observe(document, { childList: true, subtree: true });
+      const p = CanvasRenderingContext2D.prototype;
+      const fill = p.fillText;
+      p.fillText = function (...args) {
+        if (this.canvas.isConnected && this.canvas.style.touchAction === "none" &&
+            ["Hashstone", "No preference yet", "Waystone"].includes(args[0])) titles.add(args[0]);
+        return fill.apply(this, args);
+      };
+    });
+    await page.goto("/topic/hashstone-waystone");
+    const colors = ["rgb(139, 155, 245)", "rgb(203, 210, 220)", "rgb(56, 189, 204)"];
+    const ids = SEEDS.flatMap((s, i) => s.p === "hashstone-waystone" ? [xid(i)] : []);
+    await expect.poll(() => page.evaluate(keys => keys.map(k =>
+      (window as unknown as { flight: Map<string, string> }).flight.get(k)), ids),
+      { timeout: 20_000 }).toEqual(colors);
+    await expect(heading(page)).toHaveCount(0, { timeout: 20_000 });
+    const titles = () => page.evaluate(() =>
+      [...(window as unknown as { titles: Set<string> }).titles].sort());
+    await expect.poll(titles).toEqual(["Hashstone", "Waystone"]);
+    // Force a fresh frame after the intro and the usual four-second fade window.
+    await page.evaluate(() => (window as unknown as { titles: Set<string> }).titles.clear());
+    await page.mouse.move(720, 450);
+    await page.mouse.wheel(0, -40);
+    await expect.poll(titles).toEqual(["Hashstone", "Waystone"]);
+    await page.reload();
+    await expect.poll(titles).toEqual(["Hashstone", "Waystone"]);
+  });
 
   test("first visit, no-new return, independent markers per galaxy, later event", async ({ page }, testInfo) => {
     test.setTimeout(150_000);
